@@ -1,12 +1,3 @@
-<<<<<<< HEAD
-# Tauri + Vue + TypeScript
-
-This template should help get you started developing with Vue 3 and TypeScript in Vite. The template uses Vue 3 `<script setup>` SFCs, check out the [script setup docs](https://v3.vuejs.org/api/sfc-script-setup.html#sfc-script-setup) to learn more.
-
-## Recommended IDE Setup
-
-- [VS Code](https://code.visualstudio.com/) + [Vue - Official](https://marketplace.visualstudio.com/items?itemName=Vue.volar) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer)
-=======
 # LumaFlow
 
 **LumaFlow** is a standalone, low-latency desktop music visualizer and smart lighting controller for Windows 11. Built with **Tauri v2 (Rust + Vue 3)** and styled with a translucent **Liquid Glass** aesthetic, it synchronizes your **WLED / Gledopto**, **Philips Hue**, and **Aqara** lights directly with Spotify and system audio—no cloud delays or browser extensions required.
@@ -21,14 +12,13 @@ This template should help get you started developing with Vue 3 and TypeScript i
 
 ## ✨ Features
 
-* **Low-Latency Audio Engine (WASAPI Loopback):** Captures system audio directly from Windows using Rust (`cpal` + `rustfft`) without needing a microphone or virtual audio cables.
-* **Native Spotify Integration (Zero OAuth):** Reads track metadata, playback state, and album artwork in real time via Windows **System Media Transport Controls (SMTC)** and extracts dominant color palettes automatically.
-* **Local AI Mood Detection:** Analyzes audio energy, spectral features, and tempo locally to classify track atmosphere (*Energetic, Chill, Dark, Euphoric, Aggressive*). Uses a fast deterministic heuristic classifier out of the box with support for **ONNX Runtime (`ort`)** models.
-* **Three Core Lighting Modes** (per zone or global):
-  * **Auto (AI Mood & Music):** Combines local mood detection and album art palettes for dynamic effects and transitions.
-  * **Bass Only:** Lights react strictly to sub-bass and bass energy (20–150 Hz).
-  * **Static:** Locks a solid color (manual picker or extracted from the current album cover).
-* **Authentic Liquid Glass UI:** Frameless Windows 11 window utilizing native Acrylic vibrancy (`window-vibrancy`), layered SVG refraction filters, and a hardware-accelerated 60 FPS HTML5 `<canvas>` visualizer.
+- **Low-Latency Audio Engine (WASAPI Loopback):** Captures system audio directly from Windows using Rust (`cpal` + `rustfft`) without needing a microphone or virtual audio cables.
+- **Native Spotify Integration (Zero OAuth):** Reads track metadata, playback state, and album artwork in real time via Windows **System Media Transport Controls (SMTC)** and extracts dominant color palettes automatically.
+- **AI Light Director & `SongPhase` Detection:** Tracks short-term vs. long-term energy, beat density, and spectral features every ~250 ms to classify track structure (`Intro`, `Verse`, `BuildUp`, `Drop`, `Breakdown`, `Outro`) and dynamically choreograph effects in `EffectStyle::Auto`. Includes local mood classification with **ONNX Runtime (`ort`)** support.
+- **Smart HSV Palette Enrichment:** Automatically evaluates album cover hue spread and saturation. When artwork is monochromatic or washed out (< 45° hue spread), LumaFlow boosts saturation and generates complementary/triadic contrasts—especially in concert mode.
+- **Concert-Grade `PAAAARTY` Mode:** High-contrast stage-lighting engine featuring symmetrical center bursts, dual BPM-synced sweep spotlights, and ~120–175 ms Gaussian blinder flashes on drops and strong beats.
+- **Authentic Liquid Glass UI & 60 FPS Visualizer:** Frameless Windows 11 window utilizing native Acrylic vibrancy (`window-vibrancy`), layered refraction filters, ambient reactive backdrop orbs, and a hardware-accelerated HTML5 `<canvas>` spectrum (`SpectrumCanvas`) with optical glow, peak-decay columns, and beat bloom.
+- **Signed Auto-Updates:** Integrated Tauri v2 Updater with cryptographic signature verification fetching releases from GitHub Actions (`latest.json`).
 
 ---
 
@@ -51,15 +41,16 @@ LumaFlow strictly separates the UI from real-time processing to prevent jitter a
 ```text
 LumaFlow/
 ├── src/                      # Vue 3 + TypeScript + Tailwind CSS v4 frontend
-│   └── ...                   # Liquid Glass UI, device controls & 60 FPS <canvas>
+│   ├── composables/          # State, audio telemetry, devices, party FX, updater
+│   └── components/           # AmbientBackground, GlassDock, DeviceGrid, SpectrumCanvas
 └── src-tauri/src/            # Rust backend (async Tokio tasks & dedicated threads)
     ├── audio.rs              # WASAPI Loopback capture, FFT, beat detection
     ├── spotify.rs            # Windows SMTC metadata & album palette extraction
-    ├── ai_engine.rs          # Heuristic / ONNX mood classifier
-    ├── effects.rs            # Lighting effect generators
+    ├── color.rs              # Shared RGB/HSV math & smart palette enrichment
+    ├── ai_engine.rs          # SongPhase Light Director & heuristic/ONNX mood engine
+    ├── effects.rs            # Standard & PAAAARTY concert effect generators
     ├── state.rs              # Shared app state & mode management
     └── drivers/
         ├── wled.rs           # DDP UDP driver (port 4048)
         ├── hue.rs            # Hue Entertainment API v2 DTLS driver (port 2100)
         └── aqara.rs          # Home Assistant WebSocket driver with debouncing
->>>>>>> a6dfb204493bbdc4143b2b60985f0acad2923ae6
