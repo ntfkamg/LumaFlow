@@ -15,7 +15,8 @@ use crate::state::{
 };
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+use tracing::{info, warn};
 
 #[tauri::command]
 fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppSnapshot {
@@ -448,8 +449,35 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(Arc::clone(&app_state))
         .setup(move |app| {
-            // Keep the frameless transparent window free of DWM 8px Acrylic/shadow corner bleed
-            // so the 24px CSS border-radius clips cleanly with per-pixel alpha on Windows 11.
+            if let Some(window) = app.get_webview_window("main") {
+                if let Some(icon) = app.default_window_icon() {
+                    if let Err(e) = window.set_icon(icon.clone()) {
+                        warn!("Nepodařilo se nastavit ikonu okna: {:?}", e);
+                    } else {
+                        info!("Ikona hlavního okna byla explicitně nastavena");
+                    }
+                } else {
+                    warn!("default_window_icon() vrátilo None");
+                }
+
+                #[cfg(target_os = "windows")]
+                match window_vibrancy::apply_mica(&window, Some(true)) {
+                    Ok(()) => info!("Windows 11 Mica dark vibrancy applied to main window"),
+                    Err(mica_err) => {
+                        warn!("Could not apply Windows 11 Mica vibrancy: {mica_err}; falling back to Acrylic");
+                        if let Err(acrylic_err) =
+                            window_vibrancy::apply_acrylic(&window, Some((14, 14, 18, 125)))
+                        {
+                            warn!("Could not apply Windows Acrylic fallback vibrancy: {acrylic_err}");
+                        } else {
+                            info!("Windows Acrylic fallback vibrancy applied to main window");
+                        }
+                    }
+                }
+            } else {
+                warn!("Main window 'main' not found during setup; skipping icon & vibrancy");
+            }
+
             let handle = app.handle().clone();
             audio::spawn_audio_engine(Arc::clone(&app_state));
             spotify::spawn_smtc_monitor(Arc::clone(&app_state), handle.clone());

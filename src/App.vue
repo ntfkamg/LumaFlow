@@ -133,9 +133,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- Clean Deep Charcoal-Black Frameless Window Shell (#09090b, crisp 24px corners) -->
+  <!-- Clean Dark Translucent Frameless Window Shell over native Windows 11 Mica Blur -->
   <div
-    class="w-full h-full flex flex-col rounded-3xl overflow-hidden relative bg-[#09090b]/95 border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+    class="w-full h-full flex flex-col rounded-3xl overflow-hidden relative bg-[rgba(14,14,18,0.74)] border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
   >
     <!-- Live 2-Orb Ambient Background with subtle PAAAARTY/Drop breathing -->
     <AmbientBackground
