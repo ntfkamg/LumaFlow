@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "LumaFlow",
-  "version": "1.0.0-beta.2",
+  "version": "0.2.0",
   "identifier": "cz.chylik.lumaflow",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -32,7 +32,9 @@
   "bundle": {
     "active": true,
     "createUpdaterArtifacts": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
