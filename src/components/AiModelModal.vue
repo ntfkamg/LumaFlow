@@ -124,7 +124,7 @@ async function handleRefresh() {
         @click.self="emit('close')"
       >
         <div
-          class="modal-sheet glass-popover w-full max-w-md rounded-[28px] p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll font-ui"
+          class="modal-sheet glass-popover w-full max-w-md rounded-3xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll font-ui"
         >
           <!-- Header -->
           <div class="flex items-start justify-between gap-3">

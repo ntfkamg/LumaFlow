@@ -1,6 +1,6 @@
 # LumaFlow
 
-**LumaFlow** is a standalone, low-latency desktop music visualizer and smart lighting controller for Windows 11. Built with **Tauri v2 (Rust + Vue 3)** and styled with a translucent **Liquid Glass** aesthetic, it synchronizes your **WLED / Gledopto**, **Philips Hue**, and **Aqara** lights directly with Spotify and system audio—no cloud delays or browser extensions required.
+**LumaFlow** is a standalone, low-latency desktop music visualizer and smart lighting controller for Windows 11. Built with **Tauri v2 (Rust + Vue 3)** and styled with a translucent **Liquid Glass** aesthetic, it synchronizes your **WLED / Gledopto**, **Philips Hue**, **Aqara**, and **HyperX Alloy Origins** devices directly with Spotify and system audio—no cloud delays or browser extensions required.
 
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D6.svg)
@@ -31,6 +31,7 @@ To achieve responsive performance without flooding local networks, LumaFlow uses
 | **WLED / Gledopto** | **DDP** (UDP `4048`) | Up to **60 FPS** (< 5 ms) | Stateless real-time RGB streaming |
 | **Philips Hue** | **Entertainment API v2** (DTLS/UDP `2100`) | High-speed real-time | Requires one-time Bridge link-button pairing (`clientkey`) & Entertainment Area |
 | **Aqara** | **Home Assistant WebSocket API** | Rate-limited (1 cmd / 1.5–2 s) | Designed for smooth ambient/mood lighting to prevent Zigbee network congestion |
+| **HyperX Alloy Origins** | **Native USB HID** (`hidapi`) | Up to **60 FPS** | No OpenRGB required; immediately releases the HID handle and restores onboard lighting when sync is turned off |
 
 ---
 
@@ -53,4 +54,18 @@ LumaFlow/
     └── drivers/
         ├── wled.rs           # DDP UDP driver (port 4048)
         ├── hue.rs            # Hue Entertainment API v2 DTLS driver (port 2100)
-        └── aqara.rs          # Home Assistant WebSocket driver with debouncing
+        ├── aqara.rs          # Home Assistant WebSocket driver with debouncing
+        └── hyperx.rs         # Native USB HID driver with clean onboard release
+```
+
+---
+
+## 🤝 Requesting Support for New Devices
+
+Want to see your lights, LED strips, or peripherals supported in LumaFlow? Open a **GitHub Issue** in this repository using the [Device Support Request](https://github.com/ntfkamg/LumaFlow/issues/new?template=device_request.md) template and include:
+
+- **Brand & exact model** (e.g., *Corsair K70 RGB Pro*, *Nanoleaf Shapes*, *Govee H6199*).
+- **Connection type & protocol** (USB HID, Wi-Fi/LAN API, Bluetooth, Zigbee via Home Assistant, etc.).
+- **USB Vendor ID / Product ID** *(for USB peripherals — found in Windows Device Manager → Details → Hardware Ids)*.
+- **Control docs / existing libraries** (links to official API docs, OpenRGB/SignalRGB references, or GitHub repos if available).
+- **Layout details** (e.g., ANSI/ISO keyboard layout, number of LED zones/pixels).

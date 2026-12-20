@@ -13,8 +13,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [features]
-default = []
-# Enable ONNX Runtime inference when a local model & onnxruntime.dll are provided
+default = ["onnx"]
+# Native ONNX Runtime inference enabled by default when a local mood_classifier.onnx is present
 onnx = ["dep:ort"]
 
 [dependencies]
@@ -55,11 +55,12 @@ windows-core = "0.58"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 base64 = "0.22"
 
-# Lighting drivers: Hue Bridge REST + DTLS/UDP Entertainment v2, Aqara Home Assistant WebSocket
+# Lighting drivers: Hue Bridge REST + DTLS/UDP Entertainment v2, Aqara Home Assistant WebSocket, HyperX USB HID
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 dtls = "0.12"
 webrtc-util = "0.11"
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+hidapi = "2.6"
 
 # Optional ONNX Runtime (dynamic loading to avoid build-time binary downloads)
 ort = { version = "2.0.0-rc.9", optional = true, default-features = false, features = ["load-dynamic"] }

@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
     <Transition name="popover-fade">
       <div
         v-if="open"
-        class="glass-popover absolute left-1/2 -translate-x-1/2 mt-2.5 w-84 rounded-3xl p-2 z-40"
+        class="glass-popover absolute left-1/2 -translate-x-1/2 mt-2.5 w-84 rounded-[20px] p-2 z-40"
       >
         <div class="px-3 pt-1 pb-2 text-[10.5px] font-medium uppercase tracking-widest text-white/35">
           Styl efektu
@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
             :key="opt.id"
             type="button"
             @click="selectEffect(opt.id)"
-            class="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+            class="w-full rounded-xl px-3 py-2 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
             :class="
               modelValue === opt.id
                 ? 'bg-white/12 text-white'

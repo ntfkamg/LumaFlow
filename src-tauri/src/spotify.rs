@@ -5,7 +5,7 @@ use image::imageops::FilterType;
 use image::GenericImageView;
 use std::io::Cursor;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tracing::{info, warn};
 use windows::Media::Control::{
@@ -124,6 +124,70 @@ fn pick_best_session(
     manager.GetCurrentSession().ok()
 }
 
+struct TimelineTracker {
+    last_raw_pos: f64,
+    anchor_pos: f64,
+    anchor_time: Instant,
+    initialized: bool,
+}
+
+impl TimelineTracker {
+    fn new() -> Self {
+        Self {
+            last_raw_pos: 0.0,
+            anchor_pos: 0.0,
+            anchor_time: Instant::now(),
+            initialized: false,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.last_raw_pos = 0.0;
+        self.anchor_pos = 0.0;
+        self.anchor_time = Instant::now();
+        self.initialized = false;
+    }
+
+    fn update(
+        &mut self,
+        raw_pos: Option<f64>,
+        duration: Option<f64>,
+        is_playing: bool,
+        track_changed: bool,
+    ) -> (Option<f64>, Option<f64>) {
+        let Some(dur) = duration.filter(|&d| d > 1.0) else {
+            self.reset();
+            return (None, None);
+        };
+        let raw = raw_pos.unwrap_or(0.0).clamp(0.0, dur);
+        let now = Instant::now();
+
+        if track_changed || !self.initialized {
+            self.last_raw_pos = raw;
+            self.anchor_pos = raw;
+            self.anchor_time = now;
+            self.initialized = true;
+        } else if (raw - self.last_raw_pos).abs() > 0.35 {
+            // SMTC pushed a fresh timeline position or user seeked -> re-anchor
+            self.last_raw_pos = raw;
+            self.anchor_pos = raw;
+            self.anchor_time = now;
+        } else if !is_playing {
+            // Freeze extrapolated position while paused
+            self.anchor_pos = self.anchor_pos.clamp(0.0, dur);
+            self.anchor_time = now;
+        }
+
+        let effective_pos = if is_playing {
+            (self.anchor_pos + now.duration_since(self.anchor_time).as_secs_f64()).clamp(0.0, dur)
+        } else {
+            self.anchor_pos.clamp(0.0, dur)
+        };
+
+        (Some(effective_pos), Some(dur))
+    }
+}
+
 fn run_smtc_loop(state: Arc<AppState>, app_handle: AppHandle) {
     info!("Windows SMTC media monitor started");
     let mut last_track_key = String::new();
@@ -131,8 +195,10 @@ fn run_smtc_loop(state: Arc<AppState>, app_handle: AppHandle) {
     let mut last_has_session = false;
     let mut cached_thumb_url: Option<String> = None;
     let mut cached_palette: Vec<RgbColor> = Vec::new();
+    let mut timeline = TimelineTracker::new();
 
     loop {
+        let prev_key = last_track_key.clone();
         let poll_result = poll_smtc_once(
             &mut last_track_key,
             &mut cached_thumb_url,
@@ -140,21 +206,32 @@ fn run_smtc_loop(state: Arc<AppState>, app_handle: AppHandle) {
         );
 
         match poll_result {
-            Ok(Some(media)) => {
-                let changed = media.is_playing != last_playing
-                    || !last_has_session
-                    || format!("{}|{}|{}", media.title, media.artist, media.album) != last_track_key
-                    || state.media.read().title != media.title
+            Ok(Some(mut media)) => {
+                let track_changed = state.media.read().title != media.title
                     || state.media.read().artist != media.artist
+                    || last_track_key != prev_key;
+
+                let (pos_secs, dur_secs) = timeline.update(
+                    media.position_secs,
+                    media.duration_secs,
+                    media.is_playing,
+                    track_changed,
+                );
+                media.position_secs = pos_secs;
+                media.duration_secs = dur_secs;
+
+                let ui_changed = media.is_playing != last_playing
+                    || !last_has_session
+                    || track_changed
                     || state.media.read().is_playing != media.is_playing;
 
                 last_playing = media.is_playing;
                 last_has_session = true;
 
-                if changed {
-                    let track_changed = state.media.read().title != media.title
-                        || state.media.read().artist != media.artist;
-                    *state.media.write() = media.clone();
+                // Always keep live SMTC position/duration updated in AppState for ai_engine
+                *state.media.write() = media.clone();
+
+                if ui_changed {
                     let _ = app_handle.emit("lumaflow://media-update", &media);
                     if track_changed {
                         // Immediately refresh harmonized mood palette on track change
@@ -169,6 +246,7 @@ fn run_smtc_loop(state: Arc<AppState>, app_handle: AppHandle) {
                     last_track_key.clear();
                     cached_thumb_url = None;
                     cached_palette.clear();
+                    timeline.reset();
                     let empty = MediaState::default();
                     *state.media.write() = empty.clone();
                     let _ = app_handle.emit("lumaflow://media-update", &empty);
@@ -240,6 +318,22 @@ fn poll_smtc_once(
         }
     }
 
+    let (position_secs, duration_secs) = match session.GetTimelineProperties() {
+        Ok(tl) => {
+            let start = tl.StartTime().map(|t| t.Duration).unwrap_or(0);
+            let end = tl.EndTime().map(|t| t.Duration).unwrap_or(0);
+            let pos = tl.Position().map(|t| t.Duration).unwrap_or(0);
+            let dur = ((end - start) as f64) / 10_000_000.0;
+            if dur > 1.0 {
+                let rel_pos = (((pos - start) as f64) / 10_000_000.0).clamp(0.0, dur);
+                (Some(rel_pos), Some(dur))
+            } else {
+                (None, None)
+            }
+        }
+        Err(_) => (None, None),
+    };
+
     Ok(Some(MediaState {
         title,
         artist,
@@ -249,6 +343,8 @@ fn poll_smtc_once(
         has_session: true,
         thumbnail_data_url: cached_thumb_url.clone(),
         dominant_palette: cached_palette.clone(),
+        position_secs,
+        duration_secs,
     }))
 }
 

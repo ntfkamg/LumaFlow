@@ -7,14 +7,15 @@ mod spotify;
 mod state;
 
 use crate::drivers::hue::{HueEntertainmentArea, HuePairingResult};
+use crate::drivers::hyperx::HyperXDetectionInfo;
+use crate::drivers::trust_gxt160::TrustGxt160DetectionInfo;
 use crate::state::{
     AiModelStatus, AppConfig, AppSnapshot, AppState, AudioAppSession, AudioTelemetry, BassStyle,
     DeviceConfig, EffectStyle, LightMode, MoodKind, RgbColor,
 };
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
-use tracing::{info, warn};
+use tauri::{AppHandle, State};
 
 #[tauri::command]
 fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppSnapshot {
@@ -57,6 +58,11 @@ fn set_sync_enabled(
     {
         let mut cfg = state.config.write();
         cfg.sync_enabled = sync_enabled;
+    }
+    if !sync_enabled {
+        // Immediately drop all USB HID handles (HyperX onboard restore + Trust GXT 160) synchronously
+        drivers::hyperx::release_all_hyperx_devices();
+        drivers::trust_gxt160::release_all_trust_gxt160_devices();
     }
     state.save_config()?;
     Ok(state.config.read().clone())
@@ -277,6 +283,8 @@ fn upsert_device(
 
 #[tauri::command]
 fn delete_device(state: State<'_, Arc<AppState>>, device_id: String) -> Result<AppConfig, String> {
+    drivers::hyperx::unregister_hyperx_slot(&device_id);
+    drivers::trust_gxt160::unregister_trust_gxt160_slot(&device_id);
     {
         let mut cfg = state.config.write();
         cfg.devices.retain(|d| d.id != device_id);
@@ -317,6 +325,11 @@ fn set_device_enabled(
         } else {
             return Err("Device not found".to_string());
         }
+    }
+    if !enabled {
+        // Immediately release USB HID handles synchronously (HyperX onboard restore + Trust GXT 160)
+        drivers::hyperx::release_hyperx_device(&device_id);
+        drivers::trust_gxt160::release_trust_gxt160_device(&device_id);
     }
     state.bump_config_revision();
     state.save_config()?;
@@ -384,6 +397,36 @@ async fn test_ha_connection(
 }
 
 #[tauri::command]
+async fn detect_hyperx_keyboard() -> HyperXDetectionInfo {
+    tokio::task::spawn_blocking(drivers::hyperx::detect_hyperx_keyboard)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn release_hyperx_keyboard(device_id: Option<String>) {
+    match device_id {
+        Some(id) => drivers::hyperx::release_hyperx_device(&id),
+        None => drivers::hyperx::release_all_hyperx_devices(),
+    }
+}
+
+#[tauri::command]
+async fn detect_trust_gxt160() -> TrustGxt160DetectionInfo {
+    tokio::task::spawn_blocking(drivers::trust_gxt160::detect_trust_gxt160)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn release_trust_gxt160(device_id: Option<String>) {
+    match device_id {
+        Some(id) => drivers::trust_gxt160::release_trust_gxt160_device(&id),
+        None => drivers::trust_gxt160::release_all_trust_gxt160_devices(),
+    }
+}
+
+#[tauri::command]
 fn media_control(action: String) -> Result<(), String> {
     spotify::send_media_command(&action)
 }
@@ -405,14 +448,8 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(Arc::clone(&app_state))
         .setup(move |app| {
-            #[cfg(target_os = "windows")]
-            if let Some(window) = app.get_webview_window("main") {
-                match window_vibrancy::apply_acrylic(&window, Some((10, 12, 22, 85))) {
-                    Ok(()) => info!("Windows 11 Acrylic vibrancy applied to main window"),
-                    Err(e) => warn!("Could not apply Windows Acrylic vibrancy: {e}"),
-                }
-            }
-
+            // Keep the frameless transparent window free of DWM 8px Acrylic/shadow corner bleed
+            // so the 24px CSS border-radius clips cleanly with per-pixel alpha on Windows 11.
             let handle = app.handle().clone();
             audio::spawn_audio_engine(Arc::clone(&app_state));
             spotify::spawn_smtc_monitor(Arc::clone(&app_state), handle.clone());
@@ -447,8 +484,19 @@ pub fn run() {
             pair_hue_bridge,
             list_hue_entertainment_areas,
             test_ha_connection,
+            detect_hyperx_keyboard,
+            release_hyperx_keyboard,
+            detect_trust_gxt160,
+            release_trust_gxt160,
             media_control,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running LumaFlow");
+        .build(tauri::generate_context!())
+        .expect("error while building LumaFlow")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } = event {
+                // Guarantee all USB HID handles (HyperX & Trust GXT 160) are released on exit
+                drivers::hyperx::release_all_hyperx_devices();
+                drivers::trust_gxt160::release_all_trust_gxt160_devices();
+            }
+        });
 }

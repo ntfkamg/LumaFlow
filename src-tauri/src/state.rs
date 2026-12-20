@@ -15,6 +15,7 @@ pub enum LightMode {
     Auto,
     BassOnly,
     Static,
+    Party,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -251,6 +252,12 @@ pub struct MediaState {
     pub has_session: bool,
     pub thumbnail_data_url: Option<String>,
     pub dominant_palette: Vec<RgbColor>,
+    /// Current playback position in seconds from Windows SMTC timeline (extrapolated while playing)
+    #[serde(default)]
+    pub position_secs: Option<f64>,
+    /// Total track duration in seconds from Windows SMTC timeline
+    #[serde(default)]
+    pub duration_secs: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -287,6 +294,18 @@ pub enum DriverConfig {
         #[serde(default = "default_aqara_transition_secs")]
         transition_secs: f32,
     },
+    #[serde(rename = "hyperx")]
+    HyperX {
+        #[serde(default = "default_hyperx_columns")]
+        columns: u16,
+        #[serde(default = "default_hyperx_fps")]
+        fps: u8,
+    },
+    #[serde(rename = "trust_gxt160")]
+    TrustGxt160 {
+        #[serde(default = "default_trust_gxt160_fps")]
+        fps: u8,
+    },
 }
 
 fn default_ddp_port() -> u16 {
@@ -306,6 +325,15 @@ fn default_aqara_interval_ms() -> u64 {
 }
 fn default_aqara_transition_secs() -> f32 {
     1.5
+}
+fn default_hyperx_columns() -> u16 {
+    22
+}
+fn default_hyperx_fps() -> u8 {
+    60
+}
+fn default_trust_gxt160_fps() -> u8 {
+    crate::drivers::trust_gxt160::DEFAULT_SAFE_FPS
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

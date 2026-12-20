@@ -133,9 +133,9 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- Clean Deep Charcoal-Black Window Shell (#09090b) -->
+  <!-- Clean Deep Charcoal-Black Frameless Window Shell (#09090b, crisp 24px corners) -->
   <div
-    class="w-full h-full flex flex-col rounded-[22px] overflow-hidden relative bg-[#09090b]/92 border border-white/[0.08]"
+    class="w-full h-full flex flex-col rounded-3xl overflow-hidden relative bg-[#09090b]/95 border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
   >
     <!-- Live 2-Orb Ambient Background with subtle PAAAARTY/Drop breathing -->
     <AmbientBackground
@@ -207,11 +207,11 @@ onBeforeUnmount(() => {
         />
 
         <section
-          class="party-stagger-item glass-panel rounded-[28px] h-[290px] lg:h-full p-6 flex flex-col relative overflow-hidden"
+          class="party-stagger-item glass-panel rounded-[20px] h-[290px] lg:h-full p-6 flex flex-col relative overflow-hidden"
         >
           <div
             ref="spectrumShockwaveRef"
-            class="absolute inset-0 rounded-[28px] pointer-events-none opacity-0"
+            class="absolute inset-0 rounded-[20px] pointer-events-none opacity-0"
             :style="{
               boxShadow: `inset 0 0 42px ${rgbToCss(primaryAccent, 0.55)}, inset 0 0 80px ${rgbToCss(secondaryAccent, 0.30)}`,
             }"

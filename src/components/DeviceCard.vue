@@ -36,6 +36,10 @@ const subtitle = computed(() => {
       return `Hue DTLS · ${props.device.driver.bridge_ip}`;
     case "aqara":
       return `Aqara · ${props.device.driver.entity_id}`;
+    case "hyperx":
+      return `HyperX · USB HID (${props.device.driver.columns} zón)`;
+    case "trust_gxt160":
+      return `Trust GXT 160 · USB HID (max ${props.device.driver.fps} FPS)`;
   }
 });
 
@@ -63,7 +67,7 @@ function onColorInput(event: Event) {
 
 <template>
   <article
-    class="party-stagger-item group glass-panel rounded-[26px] p-6 flex flex-col gap-4 transition-opacity duration-200"
+    class="party-stagger-item group glass-panel rounded-[20px] p-6 flex flex-col gap-4 transition-opacity duration-200"
     :class="!device.enabled ? 'opacity-50' : ''"
   >
     <!-- Header: Live dot, Editorial Name, Mono IP/Protocol + Hover Actions + Apple Switch -->
@@ -125,6 +129,7 @@ function onColorInput(event: Event) {
       <ModeSwitcher
         :model-value="device.mode_override"
         allow-global-inherit
+        allow-party-mode
         compact
         @update:model-value="(m) => emit('change-mode', device.id, m)"
       />
@@ -175,7 +180,11 @@ function onColorInput(event: Event) {
       <span class="truncate" :class="status?.last_error && device.enabled ? 'text-rose-300/85' : ''">
         {{
           !syncEnabled
-            ? "Sync pozastaven"
+            ? device.driver.kind === "hyperx"
+              ? "USB uvolněno (onboard)"
+              : device.driver.kind === "trust_gxt160"
+                ? "USB uvolněno"
+                : "Sync pozastaven"
             : status?.last_error && device.enabled
               ? status.last_error
               : status?.status_text || (device.enabled ? "Připravuji..." : "Pozastaveno")

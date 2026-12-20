@@ -175,7 +175,7 @@ onBeforeUnmount(() => {
       <Transition name="popover-fade">
         <div
           v-if="open"
-          class="glass-popover absolute left-1/2 -translate-x-1/2 mt-2.5 w-88 rounded-3xl p-2.5 z-50"
+          class="glass-popover absolute left-1/2 -translate-x-1/2 mt-2.5 w-88 rounded-[20px] p-2.5 z-50"
         >
           <!-- Section 1: Whole System (WASAPI Loopback) -->
           <div class="flex items-center justify-between px-2.5 pt-1 pb-1.5">
@@ -201,7 +201,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               @click="selectSystemDevice(null)"
-              class="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+              class="w-full rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
               :class="
                 !isProcessMode && selectedAudioDevice === null
                   ? 'bg-white/12 text-white'
@@ -229,7 +229,7 @@ onBeforeUnmount(() => {
               :key="dev"
               type="button"
               @click="selectSystemDevice(dev)"
-              class="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+              class="w-full rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
               :class="
                 !isProcessMode && selectedAudioDevice === dev
                   ? 'bg-white/12 text-white'
@@ -267,7 +267,7 @@ onBeforeUnmount(() => {
                 :key="`${app.pid}-${app.exe_name}`"
                 type="button"
                 @click="selectApp(app)"
-                class="w-full rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
+                class="w-full rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer"
                 :class="
                   selectedTargetApp?.toLowerCase() === app.exe_name.toLowerCase()
                     ? 'bg-white/12 text-white'

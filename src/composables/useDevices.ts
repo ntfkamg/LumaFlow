@@ -5,8 +5,10 @@ import type {
   DeviceConfig,
   HueEntertainmentArea,
   HuePairingResult,
+  HyperXDetectionInfo,
   LightMode,
   RgbColor,
+  TrustGxt160DetectionInfo,
 } from "../types/lumaflow";
 import { useLumaFlowState } from "./useLumaFlowState";
 
@@ -90,6 +92,14 @@ export function useDevices() {
     });
   }
 
+  async function detectHyperXKeyboard(): Promise<HyperXDetectionInfo> {
+    return invoke<HyperXDetectionInfo>("detect_hyperx_keyboard");
+  }
+
+  async function detectTrustGxt160(): Promise<TrustGxt160DetectionInfo> {
+    return invoke<TrustGxt160DetectionInfo>("detect_trust_gxt160");
+  }
+
   return {
     deviceModalOpen,
     editingDevice,
@@ -105,5 +115,7 @@ export function useDevices() {
     pairHueBridge,
     listHueEntertainmentAreas,
     testHomeAssistant,
+    detectHyperXKeyboard,
+    detectTrustGxt160,
   };
 }

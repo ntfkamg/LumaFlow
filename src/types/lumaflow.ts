@@ -4,7 +4,7 @@ export interface RgbColor {
   b: number;
 }
 
-export type LightMode = "auto" | "bass_only" | "static";
+export type LightMode = "auto" | "bass_only" | "static" | "party";
 export type BassStyle = "smooth" | "pulse";
 export type EffectStyle =
   | "auto"
@@ -243,6 +243,8 @@ export interface MediaState {
   has_session: boolean;
   thumbnail_data_url: string | null;
   dominant_palette: RgbColor[];
+  position_secs?: number | null;
+  duration_secs?: number | null;
 }
 
 export type DriverConfig =
@@ -269,6 +271,15 @@ export type DriverConfig =
       entity_id: string;
       min_interval_ms: number;
       transition_secs: number;
+    }
+  | {
+      kind: "hyperx";
+      columns: number;
+      fps: number;
+    }
+  | {
+      kind: "trust_gxt160";
+      fps: number;
     };
 
 export interface DeviceConfig {
@@ -336,6 +347,24 @@ export interface HueEntertainmentArea {
   name: string;
   channel_count: number;
   status: string;
+}
+
+export interface HyperXDetectionInfo {
+  connected: boolean;
+  product_name: string | null;
+  vendor_id: number | null;
+  product_id: number | null;
+  interface_number: number | null;
+  key_columns: number;
+}
+
+export interface TrustGxt160DetectionInfo {
+  connected: boolean;
+  product_name: string | null;
+  vendor_id: number | null;
+  product_id: number | null;
+  interface_number: number | null;
+  usage_page: number | null;
 }
 
 export function rgbToCss(c: RgbColor, alpha = 1): string {

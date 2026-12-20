@@ -459,12 +459,24 @@ impl EffectsEngine {
         let count = pixel_count.max(1);
         let anim = self.states.entry(device.id.clone()).or_default();
 
-        let mode = Self::effective_mode(device, global);
+        let raw_mode = Self::effective_mode(device, global);
+        let device_party_override = raw_mode == LightMode::Party;
+        let mode = if device_party_override {
+            LightMode::Auto
+        } else {
+            raw_mode
+        };
+        let effective_mood_kind = if device_party_override {
+            MoodKind::Party
+        } else {
+            mood.mood
+        };
         let master_brightness = (device.brightness * global.global_brightness).clamp(0.0, 1.0);
         let is_hue = matches!(device.driver, DriverConfig::Hue { .. });
         let is_aqara = matches!(device.driver, DriverConfig::Aqara { .. });
+        let is_trust_mouse = matches!(device.driver, DriverConfig::TrustGxt160 { .. });
         let is_strip = count >= 8;
-        let is_party = mode == LightMode::Auto && mood.mood == MoodKind::Party;
+        let is_party = mode == LightMode::Auto && effective_mood_kind == MoodKind::Party;
 
         // Palette selection: `mood.palette` is already enriched & harmonized by AI Light Director
         let strict_palette = global.palette_only || (is_party && !media.dominant_palette.is_empty());
@@ -514,11 +526,11 @@ impl EffectsEngine {
 
         // Smooth contrast depth envelope with mood & phase guardrails
         let blackout_requested = !is_aqara
-            && mood.mood != MoodKind::Focus
+            && effective_mood_kind != MoodKind::Focus
             && (global.beat_blackout
-                || matches!(mood.mood, MoodKind::Party | MoodKind::Wild)
+                || matches!(effective_mood_kind, MoodKind::Party | MoodKind::Wild)
                 || mood.song_phase == SongPhase::Drop);
-        let mood_contrast_cap: f32 = match mood.mood {
+        let mood_contrast_cap: f32 = match effective_mood_kind {
             MoodKind::Focus => 0.0,
             MoodKind::Chill => 0.38,
             MoodKind::Euphoric => 0.74,
@@ -532,7 +544,7 @@ impl EffectsEngine {
         Self::step_envelope(&mut anim.contrast_env, target_contrast, dt, 0.22, 0.46);
         let contrast = anim.contrast_env.clamp(0.0, 1.0);
 
-        let zone_release_tau: f32 = match mood.mood {
+        let zone_release_tau: f32 = match effective_mood_kind {
             MoodKind::Party => 0.15,
             MoodKind::Aggressive => 0.17,
             MoodKind::Wild => 0.20,
@@ -542,7 +554,7 @@ impl EffectsEngine {
             MoodKind::Chill => 0.38,
             MoodKind::Focus => 0.55,
         };
-        let zone_attack_tau: f32 = match mood.mood {
+        let zone_attack_tau: f32 = match effective_mood_kind {
             MoodKind::Aggressive | MoodKind::Party => 0.014,
             MoodKind::Wild | MoodKind::Energetic => 0.020,
             MoodKind::Focus => 0.085,
@@ -609,7 +621,7 @@ impl EffectsEngine {
             }
 
             if effective_beat_intensity > 0.24 {
-                let step = match mood.mood {
+                let step = match effective_mood_kind {
                     MoodKind::Party => 0.37,
                     MoodKind::Wild => 0.28,
                     MoodKind::Aggressive => 0.24,
@@ -623,7 +635,7 @@ impl EffectsEngine {
                 anim.party_jump_idx = (anim.party_jump_idx + 1) % anim.active_palette_len.max(1);
             }
 
-            Self::trigger_optical_zones(anim, effective_beat_intensity, mood.mood);
+            Self::trigger_optical_zones(anim, effective_beat_intensity, effective_mood_kind);
         } else {
             let flash_decay = (1.0 - (-dt / zone_release_tau).exp()).clamp(0.02, 0.5);
             anim.beat_flash *= 1.0 - flash_decay;
@@ -657,7 +669,7 @@ impl EffectsEngine {
 
         // Update Philips Hue single-zone blinder/wash envelope:
         // In PAAAARTY or Drop: instant 100% spike, smooth deep exponential dim (~15–22%) between beats!
-        let hue_floor = match mood.mood {
+        let hue_floor = match effective_mood_kind {
             MoodKind::Party => 0.16,
             MoodKind::Wild | MoodKind::Aggressive => 0.15,
             MoodKind::Dark => 0.14,
@@ -683,7 +695,7 @@ impl EffectsEngine {
         anim.hue_dynamic_env += (hue_target - anim.hue_dynamic_env) * h_alpha;
 
         let bpm_factor = (bpm / 120.0).clamp(0.65, 1.65);
-        let base_speed = match mood.mood {
+        let base_speed = match effective_mood_kind {
             MoodKind::Focus => 0.055,
             MoodKind::Chill => 0.14 + anim.mid_env * 0.14,
             MoodKind::Dark => 0.18 + combined_bass * 0.18,
@@ -700,7 +712,7 @@ impl EffectsEngine {
         let hue_offset_deg = if strict_palette {
             0.0
         } else {
-            let hue_amp = match mood.mood {
+            let hue_amp = match effective_mood_kind {
                 MoodKind::Focus => 6.0,
                 MoodKind::Chill | MoodKind::Dark => 10.0,
                 MoodKind::Euphoric | MoodKind::Energetic => 15.0,
@@ -775,7 +787,7 @@ impl EffectsEngine {
             };
 
             // Add Drop Blinder impact flash seamlessly across effects
-            if anim.drop_blinder_env > 0.05 && mood.mood != MoodKind::Focus && !is_aqara {
+            if anim.drop_blinder_env > 0.05 && effective_mood_kind != MoodKind::Focus && !is_aqara {
                 raw_gain = (raw_gain + anim.drop_blinder_env * 0.55).clamp(0.0, 1.0);
             }
 
@@ -788,7 +800,7 @@ impl EffectsEngine {
 
             // Distinct mood luminance character + SongPhase intensity scaling
             raw_gain = (raw_gain * phase_gain_mul).clamp(0.0, 1.0);
-            match mood.mood {
+            match effective_mood_kind {
                 MoodKind::Dark => raw_gain *= 0.78,
                 MoodKind::Focus => raw_gain = (0.44 + raw_gain * 0.28).clamp(0.42, 0.72),
                 MoodKind::Euphoric => {
@@ -822,12 +834,20 @@ impl EffectsEngine {
                 }
             } else if is_aqara && is_party {
                 1.0
+            } else if is_trust_mouse {
+                // Vivid single-zone mouse RGB curve: bright & responsive within 10–15 FPS budget
+                let lifted = (0.30 + 0.70 * raw_gain.powf(0.76)).clamp(0.22, 1.0);
+                if is_party && (anim.beat_flash > 0.45 || anim.drop_blinder_env > 0.35) {
+                    1.0
+                } else {
+                    lifted
+                }
             } else {
                 raw_gain.clamp(0.0, 1.0)
             };
 
-            // In PAAAARTY on Hue, jump vividly across contrasting palette colors on beats!
-            if is_hue && is_party && activity > 0.25 {
+            // In PAAAARTY on Hue & single-zone mouse, jump vividly across contrasting palette colors on beats!
+            if (is_hue || is_trust_mouse) && is_party && activity > 0.25 {
                 let party_hue_color = Self::palette_at(anim, anim.party_jump_idx + i);
                 color = color.lerp(party_hue_color, 0.78);
             }
@@ -836,7 +856,7 @@ impl EffectsEngine {
             target_pixels.push(calm_pixel.lerp(active_pixel, activity));
         }
 
-        let (attack_tau, release_tau) = match (mode, mood.mood) {
+        let (attack_tau, release_tau) = match (mode, effective_mood_kind) {
             (_, MoodKind::Focus) => (0.38, 0.72),
             (_, MoodKind::Chill) => (0.14, 0.34),
             (_, MoodKind::Dark) => (0.12, 0.30),

@@ -4,9 +4,12 @@ import {
   Check,
   ChevronDown,
   Cpu,
+  Keyboard,
   Lightbulb,
   Link2,
+  Mouse,
   RefreshCw,
+  Usb,
   Wifi,
   X,
 } from "lucide-vue-next";
@@ -14,6 +17,8 @@ import { useDevices } from "../composables/useDevices";
 import type {
   DeviceConfig,
   HueEntertainmentArea,
+  HyperXDetectionInfo,
+  TrustGxt160DetectionInfo,
 } from "../types/lumaflow";
 
 const props = defineProps<{
@@ -26,7 +31,7 @@ const emit = defineEmits<{
   (e: "save", device: DeviceConfig): void;
 }>();
 
-type DriverKind = "wled" | "hue" | "aqara";
+type DriverKind = "wled" | "hue" | "aqara" | "hyperx" | "trust_gxt160";
 
 const platformOptions: Array<{
   id: DriverKind;
@@ -43,14 +48,26 @@ const platformOptions: Array<{
   {
     id: "hue",
     title: "Philips Hue",
-    protocol: "Hue Entertainment DTLS",
+    protocol: "Entertainment DTLS",
     icon: Lightbulb,
   },
   {
     id: "aqara",
     title: "Aqara",
-    protocol: "Home Assistant WebSocket",
+    protocol: "Home Assistant WS",
     icon: Wifi,
+  },
+  {
+    id: "hyperx",
+    title: "HyperX Alloy Origins",
+    protocol: "USB HID · Nativní",
+    icon: Keyboard,
+  },
+  {
+    id: "trust_gxt160",
+    title: "Trust GXT 160 Ture",
+    protocol: "USB HID · Nativní",
+    icon: Mouse,
   },
 ];
 
@@ -80,21 +97,97 @@ const aqaraEntityId = ref("light.aqara_bulb");
 const aqaraIntervalMs = ref(1800);
 const aqaraTransitionSecs = ref(1.5);
 
+const hyperxColumns = ref(22);
+const hyperxFps = ref(60);
+const hyperxDetection = ref<HyperXDetectionInfo | null>(null);
+const hyperxChecking = ref(false);
+
+const trustFps = ref(10);
+const trustDetection = ref<TrustGxt160DetectionInfo | null>(null);
+const trustChecking = ref(false);
+
 const busy = ref(false);
 const feedbackMessage = ref<string | null>(null);
 const feedbackIsError = ref(false);
-const { pairHueBridge, listHueEntertainmentAreas, testHomeAssistant } = useDevices();
+
+const {
+  pairHueBridge,
+  listHueEntertainmentAreas,
+  testHomeAssistant,
+  detectHyperXKeyboard,
+  detectTrustGxt160,
+} = useDevices();
+
+const trustMinIntervalMs = computed(() =>
+  Math.max(67, Math.round(1000 / Math.max(1, Math.min(15, trustFps.value))))
+);
 
 const selectedHueAreaLabel = computed(() => {
   const found = hueAreas.value.find((a) => a.id === hueAreaId.value);
   return found ? `${found.name} (${found.channel_count} ch)` : "Vyberte Entertainment Area";
 });
 
+function formatHexId(val: number | null): string {
+  if (val === null || val === undefined) return "0x0000";
+  return `0x${val.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+async function handleDetectHyperX() {
+  hyperxChecking.value = true;
+  try {
+    const info = await detectHyperXKeyboard();
+    hyperxDetection.value = info;
+    if (info.connected) {
+      hyperxColumns.value = info.key_columns || 22;
+      if (!name.value.trim() && info.product_name) {
+        name.value = info.product_name;
+      }
+    }
+  } catch (err) {
+    hyperxDetection.value = {
+      connected: false,
+      product_name: null,
+      vendor_id: null,
+      product_id: null,
+      interface_number: null,
+      key_columns: 22,
+    };
+    console.warn("HyperX USB detection error:", err);
+  } finally {
+    hyperxChecking.value = false;
+  }
+}
+
+async function handleDetectTrustGxt160() {
+  trustChecking.value = true;
+  try {
+    const info = await detectTrustGxt160();
+    trustDetection.value = info;
+    if (info.connected && !name.value.trim() && info.product_name) {
+      name.value = info.product_name;
+    }
+  } catch (err) {
+    trustDetection.value = {
+      connected: false,
+      product_name: null,
+      vendor_id: null,
+      product_id: null,
+      interface_number: null,
+      usage_page: null,
+    };
+    console.warn("Trust GXT 160 USB detection error:", err);
+  } finally {
+    trustChecking.value = false;
+  }
+}
+
 function resetForm(dev: DeviceConfig | null) {
   feedbackMessage.value = null;
   feedbackIsError.value = false;
   hueAreas.value = [];
   hueDropdownOpen.value = false;
+  hyperxDetection.value = null;
+  trustDetection.value = null;
 
   if (!dev) {
     id.value = "";
@@ -117,6 +210,9 @@ function resetForm(dev: DeviceConfig | null) {
     aqaraEntityId.value = "light.aqara_bulb";
     aqaraIntervalMs.value = 1800;
     aqaraTransitionSecs.value = 1.5;
+    hyperxColumns.value = 22;
+    hyperxFps.value = 60;
+    trustFps.value = 10;
     return;
   }
 
@@ -144,6 +240,13 @@ function resetForm(dev: DeviceConfig | null) {
     aqaraEntityId.value = dev.driver.entity_id;
     aqaraIntervalMs.value = Math.max(1500, dev.driver.min_interval_ms);
     aqaraTransitionSecs.value = dev.driver.transition_secs;
+  } else if (dev.driver.kind === "hyperx") {
+    hyperxColumns.value = dev.driver.columns;
+    hyperxFps.value = dev.driver.fps;
+    void handleDetectHyperX();
+  } else if (dev.driver.kind === "trust_gxt160") {
+    trustFps.value = Math.max(1, Math.min(15, dev.driver.fps || 10));
+    void handleDetectTrustGxt160();
   }
 }
 
@@ -156,6 +259,15 @@ watch(
   },
   { immediate: true }
 );
+
+watch(kind, (nextKind) => {
+  feedbackMessage.value = null;
+  if (nextKind === "hyperx" && props.open) {
+    void handleDetectHyperX();
+  } else if (nextKind === "trust_gxt160" && props.open) {
+    void handleDetectTrustGxt160();
+  }
+});
 
 async function handlePairHue() {
   busy.value = true;
@@ -229,7 +341,11 @@ function handleSubmit() {
       ? "WLED Pásek"
       : kind.value === "hue"
         ? "Philips Hue"
-        : "Aqara Žárovka";
+        : kind.value === "aqara"
+          ? "Aqara Žárovka"
+          : kind.value === "hyperx"
+            ? hyperxDetection.value?.product_name || "HyperX Alloy Origins"
+            : trustDetection.value?.product_name || "Trust GXT 160 Ture";
 
   const driver =
     kind.value === "wled"
@@ -250,19 +366,30 @@ function handleSubmit() {
             entertainment_area_id: hueAreaId.value.trim(),
             channel_count: Math.max(1, Math.min(20, Number(hueChannelCount.value) || 4)),
           }
-        : {
-            kind: "aqara" as const,
-            ha_url: aqaraHaUrl.value.trim(),
-            access_token: aqaraToken.value.trim(),
-            entity_id: aqaraEntityId.value.trim(),
-            min_interval_ms: Math.max(1500, Number(aqaraIntervalMs.value) || 1800),
-            transition_secs: Math.max(0.4, Math.min(5, Number(aqaraTransitionSecs.value) || 1.5)),
-          };
+        : kind.value === "aqara"
+          ? {
+              kind: "aqara" as const,
+              ha_url: aqaraHaUrl.value.trim(),
+              access_token: aqaraToken.value.trim(),
+              entity_id: aqaraEntityId.value.trim(),
+              min_interval_ms: Math.max(1500, Number(aqaraIntervalMs.value) || 1800),
+              transition_secs: Math.max(0.4, Math.min(5, Number(aqaraTransitionSecs.value) || 1.5)),
+            }
+          : kind.value === "hyperx"
+            ? {
+                kind: "hyperx" as const,
+                columns: Math.max(8, Math.min(24, Number(hyperxColumns.value) || 22)),
+                fps: Math.max(15, Math.min(60, Number(hyperxFps.value) || 60)),
+              }
+            : {
+                kind: "trust_gxt160" as const,
+                fps: Math.max(1, Math.min(15, Number(trustFps.value) || 10)),
+              };
 
   const payload: DeviceConfig = {
     id: id.value,
     name: name.value.trim() || defaultName,
-    zone: zone.value.trim() || "Main Room",
+    zone: zone.value.trim() || "Pracovna",
     enabled: props.editingDevice?.enabled ?? true,
     mode_override: props.editingDevice?.mode_override ?? null,
     brightness: brightness.value,
@@ -285,16 +412,16 @@ function handleSubmit() {
         @click.self="emit('close')"
       >
         <div
-          class="modal-sheet glass-popover w-full max-w-xl rounded-[28px] p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll"
+          class="modal-sheet glass-popover w-full max-w-2xl rounded-3xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll"
         >
           <!-- Header -->
           <div class="flex items-center justify-between">
             <div>
               <h2 class="font-display text-lg font-bold text-white tracking-tight">
-                {{ editingDevice ? "Upravit světlo" : "Přidat světlo" }}
+                {{ editingDevice ? "Upravit zařízení" : "Přidat zařízení" }}
               </h2>
               <p class="text-xs text-white/45 mt-0.5">
-                Zvolte světelnou platformu a síťové připojení
+                Zvolte světelnou platformu nebo nativní USB HID periférii
               </p>
             </div>
             <button
@@ -306,14 +433,14 @@ function handleSubmit() {
             </button>
           </div>
 
-          <!-- Custom Liquid Glass Card Selector for Device Platform -->
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <!-- Custom Liquid Glass Card Selector for Platform (5 platforms incl. HyperX & Trust GXT 160) -->
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
             <button
               v-for="opt in platformOptions"
               :key="opt.id"
               type="button"
               @click="kind = opt.id"
-              class="relative rounded-2xl p-3.5 flex flex-col items-start gap-2.5 text-left transition-all duration-200 cursor-pointer"
+              class="relative rounded-[14px] p-3.5 flex flex-col items-start gap-2.5 text-left transition-all duration-200 cursor-pointer"
               :class="
                 kind === opt.id
                   ? 'bg-white/14 text-white ring-1 ring-white/30 shadow-lg'
@@ -335,7 +462,7 @@ function handleSubmit() {
               </div>
 
               <div>
-                <span class="text-[13px] font-semibold block leading-snug">{{ opt.title }}</span>
+                <span class="text-[12.5px] font-semibold block leading-snug">{{ opt.title }}</span>
                 <span class="font-mono-tech text-[10px] text-white/45 block mt-0.5">
                   {{ opt.protocol }}
                 </span>
@@ -350,7 +477,13 @@ function handleSubmit() {
               <input
                 v-model="name"
                 type="text"
-                placeholder="např. Monitor LED"
+                :placeholder="
+                  kind === 'hyperx'
+                    ? 'HyperX Alloy Origins'
+                    : kind === 'trust_gxt160'
+                      ? 'Trust GXT 160 Ture'
+                      : 'např. Monitor LED'
+                "
                 class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white"
               />
             </label>
@@ -455,7 +588,6 @@ function handleSubmit() {
                 <div class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55 flex-1 relative">
                   <span>Entertainment Area</span>
 
-                  <!-- Custom Liquid Glass Dropdown for Hue Areas -->
                   <div v-if="hueAreas.length > 0" class="relative">
                     <button
                       type="button"
@@ -524,7 +656,7 @@ function handleSubmit() {
             </div>
 
             <!-- Aqara HA WS Fields -->
-            <div v-else key="aqara" class="flex flex-col gap-3.5">
+            <div v-else-if="kind === 'aqara'" key="aqara" class="flex flex-col gap-3.5">
               <div class="grid grid-cols-2 gap-3.5">
                 <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
                   <span>Home Assistant URL</span>
@@ -601,6 +733,186 @@ function handleSubmit() {
                 </button>
               </div>
             </div>
+
+            <!-- HyperX Alloy Origins Native USB HID (no IP/port needed!) -->
+            <div v-else-if="kind === 'hyperx'" key="hyperx" class="flex flex-col gap-3.5">
+              <div class="rounded-[14px] bg-white/[0.04] px-4 py-3.5 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div
+                    class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    :class="
+                      hyperxDetection?.connected
+                        ? 'bg-emerald-400/15 text-emerald-300'
+                        : 'bg-white/[0.06] text-white/45'
+                    "
+                  >
+                    <Usb class="w-4 h-4" :stroke-width="1.6" />
+                  </div>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="
+                          hyperxDetection?.connected
+                            ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+                            : 'bg-white/30'
+                        "
+                      />
+                      <span class="text-xs font-semibold text-white/95 truncate">
+                        {{
+                          hyperxChecking
+                            ? "Hledám USB HID zařízení..."
+                            : hyperxDetection?.connected
+                              ? hyperxDetection.product_name || "HyperX Alloy Origins připojena"
+                              : "Klávesnice nenalezena na USB"
+                        }}
+                      </span>
+                    </div>
+                    <p class="font-mono-tech text-[10.5px] text-white/45 mt-0.5 truncate">
+                      {{
+                        hyperxDetection?.connected
+                          ? `VID ${formatHexId(hyperxDetection.vendor_id)} · PID ${formatHexId(hyperxDetection.product_id)} · ${hyperxDetection.key_columns} sloupců`
+                          : "Připojte HyperX Alloy Origins (HP 0x03F0 / Kingston 0x0951)"
+                      }}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  :disabled="hyperxChecking"
+                  @click="handleDetectHyperX"
+                  class="glass-control rounded-full px-3.5 py-1.5 text-xs font-medium text-white/80 hover:text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw
+                    class="w-3.5 h-3.5"
+                    :stroke-width="1.6"
+                    :class="hyperxChecking ? 'animate-spin' : ''"
+                  />
+                  <span>Ověřit USB</span>
+                </button>
+              </div>
+
+              <div class="grid grid-cols-2 gap-3.5">
+                <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
+                  <span>
+                    Cílové FPS:
+                    <span class="font-mono-tech text-white/85">{{ hyperxFps }} FPS</span>
+                  </span>
+                  <input
+                    v-model.number="hyperxFps"
+                    type="range"
+                    min="20"
+                    max="60"
+                    step="5"
+                    class="apple-slider mt-1"
+                  />
+                </label>
+
+                <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
+                  <span>
+                    Šířka zón kláves:
+                    <span class="font-mono-tech text-white/85">{{ hyperxColumns }} sloupců</span>
+                  </span>
+                  <input
+                    v-model.number="hyperxColumns"
+                    type="range"
+                    min="14"
+                    max="22"
+                    step="1"
+                    class="apple-slider mt-1"
+                  />
+                </label>
+              </div>
+
+              <p class="text-[11px] text-white/45 leading-relaxed">
+                Po vypnutí synchronizace nebo zavření aplikace LumaFlow okamžitě uvolní USB HID
+                handle a vrátí klávesnici původní onboard podsvícení bez konfliktu s HyperX NGENUITY.
+              </p>
+            </div>
+
+            <!-- Trust GXT 160 Ture Native USB HID (no IP/port needed, rate-limited 1–15 FPS) -->
+            <div v-else key="trust_gxt160" class="flex flex-col gap-3.5">
+              <div class="rounded-[14px] bg-white/[0.04] px-4 py-3.5 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div
+                    class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    :class="
+                      trustDetection?.connected
+                        ? 'bg-emerald-400/15 text-emerald-300'
+                        : 'bg-white/[0.06] text-white/45'
+                    "
+                  >
+                    <Usb class="w-4 h-4" :stroke-width="1.6" />
+                  </div>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-2">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="
+                          trustDetection?.connected
+                            ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]'
+                            : 'bg-white/30'
+                        "
+                      />
+                      <span class="text-xs font-semibold text-white/95 truncate">
+                        {{
+                          trustChecking
+                            ? "Hledám USB HID myš..."
+                            : trustDetection?.connected
+                              ? trustDetection.product_name || "Trust GXT 160 Ture připojena"
+                              : "Myš Trust GXT 160 nenalezena na USB"
+                        }}
+                      </span>
+                    </div>
+                    <p class="font-mono-tech text-[10.5px] text-white/45 mt-0.5 truncate">
+                      {{
+                        trustDetection?.connected
+                          ? `VID ${formatHexId(trustDetection.vendor_id)} · PID ${formatHexId(trustDetection.product_id)} · Usage ${formatHexId(trustDetection.usage_page)}`
+                          : "Připojte Trust GXT 160 Ture přes USB (vendor HID rozhraní)"
+                      }}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  :disabled="trustChecking"
+                  @click="handleDetectTrustGxt160"
+                  class="glass-control rounded-full px-3.5 py-1.5 text-xs font-medium text-white/80 hover:text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                >
+                  <RefreshCw
+                    class="w-3.5 h-3.5"
+                    :stroke-width="1.6"
+                    :class="trustChecking ? 'animate-spin' : ''"
+                  />
+                  <span>Ověřit USB</span>
+                </button>
+              </div>
+
+              <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
+                <span>
+                  Maximální obnovovací frekvence (ochrana paměti myši):
+                  <span class="font-mono-tech text-white/85">
+                    {{ trustFps }} FPS · min. {{ trustMinIntervalMs }} ms
+                  </span>
+                </span>
+                <input
+                  v-model.number="trustFps"
+                  type="range"
+                  min="1"
+                  max="15"
+                  step="1"
+                  class="apple-slider mt-1"
+                />
+              </label>
+
+              <p class="text-[11px] text-white/45 leading-relaxed">
+                Omezeno na bezpečný rozsah 1–15 FPS s delta-checkem (neposílá duplicitní pakety),
+                aby nedocházelo k opotřebení interní paměti myši ani k zasekávání kurzoru. Po
+                vypnutí synchronizace LumaFlow okamžitě uvolní USB HID handly.
+              </p>
+            </div>
           </Transition>
 
           <p
@@ -625,7 +937,7 @@ function handleSubmit() {
               @click="handleSubmit"
               class="bg-white text-zinc-950 rounded-full px-5 py-2 text-xs font-semibold hover:opacity-90 active:scale-95 transition cursor-pointer"
             >
-              {{ editingDevice ? "Uložit změny" : "Přidat světlo" }}
+              {{ editingDevice ? "Uložit změny" : "Přidat" }}
             </button>
           </div>
         </div>

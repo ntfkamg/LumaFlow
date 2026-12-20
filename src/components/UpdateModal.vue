@@ -25,7 +25,7 @@ const emit = defineEmits<{
         @click.self="emit('close')"
       >
         <div
-          class="modal-sheet glass-popover w-full max-w-md rounded-[28px] p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll"
+          class="modal-sheet glass-popover w-full max-w-md rounded-3xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll"
         >
           <!-- Header -->
           <div class="flex items-start justify-between gap-3">
@@ -58,7 +58,7 @@ const emit = defineEmits<{
           </div>
 
           <!-- Release Notes -->
-          <div class="rounded-2xl bg-white/[0.04] px-4 py-3.5 text-xs text-white/75 leading-relaxed whitespace-pre-line max-h-48 overflow-y-auto glass-scroll">
+          <div class="rounded-[14px] bg-white/[0.04] px-4 py-3.5 text-xs text-white/75 leading-relaxed whitespace-pre-line max-h-48 overflow-y-auto glass-scroll">
             {{ releaseNotes || "Nová verze aplikace LumaFlow připravena k instalaci." }}
           </div>
 

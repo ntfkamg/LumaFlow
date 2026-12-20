@@ -50,19 +50,19 @@ const aiLabel = computed(() => {
 </script>
 
 <template>
-  <section class="party-stagger-item glass-panel rounded-[28px] p-6 sm:p-7 flex flex-col justify-between gap-6">
+  <section class="party-stagger-item glass-panel rounded-[20px] p-6 sm:p-7 flex flex-col justify-between gap-6">
     <!-- Top Editorial Hero: Large Framed Album Art + Track Typography & Clean Transport -->
     <div class="flex items-center gap-5">
       <div class="relative shrink-0 w-[152px] h-[152px]">
         <!-- Subtle soft ambient halo strictly behind cover -->
         <div
-          class="absolute inset-2 rounded-3xl blur-2xl opacity-45 pointer-events-none transition-[background] duration-1000"
+          class="absolute inset-2 rounded-2xl blur-2xl opacity-45 pointer-events-none transition-[background] duration-1000"
           :style="{ backgroundColor: rgbToCss(accentColor) }"
         />
         <Transition name="track-morph" mode="out-in">
           <div
             :key="trackKey"
-            class="relative w-full h-full rounded-[22px] overflow-hidden bg-white/[0.04] ring-1 ring-white/10 shadow-[0_18px_36px_rgba(0,0,0,0.52)] flex items-center justify-center"
+            class="relative w-full h-full rounded-[14px] overflow-hidden bg-white/[0.04] ring-1 ring-white/10 shadow-[0_18px_36px_rgba(0,0,0,0.52)] flex items-center justify-center"
           >
             <img
               v-if="media.thumbnail_data_url"
@@ -165,7 +165,7 @@ const aiLabel = computed(() => {
       <button
         type="button"
         @click="emit('open-ai-modal')"
-        class="group w-full rounded-2xl px-4 py-3 glass-control flex items-center justify-between gap-3 text-left cursor-pointer"
+        class="group w-full rounded-xl px-4 py-3 glass-control flex items-center justify-between gap-3 text-left cursor-pointer"
         title="Spravovat lokální AI model (.onnx)"
       >
         <div class="flex items-center gap-2.5 min-w-0">

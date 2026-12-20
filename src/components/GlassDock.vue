@@ -44,7 +44,7 @@ function onStaticColorInput(event: Event) {
 
 <template>
   <section
-    class="party-stagger-item glass-panel rounded-[28px] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 shrink-0 relative z-20"
+    class="party-stagger-item glass-panel rounded-[20px] px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 shrink-0 relative z-20"
   >
     <!-- Left: Master Sync Toggle + Clean Mode Segmented Control -->
     <div class="flex items-center gap-3 flex-wrap">

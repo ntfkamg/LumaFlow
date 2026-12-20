@@ -1,9 +1,18 @@
 pub mod aqara;
 pub mod hue;
+pub mod hyperx;
+pub mod trust_gxt160;
 pub mod wled;
 
 use crate::drivers::aqara::AqaraHaDriver;
 use crate::drivers::hue::HueEntertainmentDriver;
+use crate::drivers::hyperx::{
+    register_hyperx_slot, release_hyperx_device, unregister_hyperx_slot, HyperXDriver,
+};
+use crate::drivers::trust_gxt160::{
+    register_trust_gxt160_slot, release_trust_gxt160_device, unregister_trust_gxt160_slot,
+    TrustGxt160Driver, MAX_SAFE_FPS, MIN_SAFE_FPS,
+};
 use crate::drivers::wled::WledDdpDriver;
 use crate::effects::EffectsEngine;
 use crate::state::{AppState, DeviceConfig, DeviceRuntimeStatus, DriverConfig, RgbColor};
@@ -46,6 +55,8 @@ fn driver_connection_signature(device: &DeviceConfig) -> String {
             min_interval_ms,
             transition_secs,
         } => format!("aqara:{ha_url}:{access_token}:{entity_id}:{min_interval_ms}:{transition_secs}"),
+        DriverConfig::HyperX { columns, fps } => format!("hyperx:{columns}:{fps}"),
+        DriverConfig::TrustGxt160 { fps } => format!("trust_gxt160:{fps}"),
     };
     format!("{}:{driver_part}", device.enabled)
 }
@@ -95,6 +106,14 @@ fn reconcile_workers(state: &Arc<AppState>, workers: &mut HashMap<String, Active
             }
         };
         if should_stop {
+            // Immediately release any USB HID handle (HyperX / Trust GXT 160) synchronously before aborting task
+            if !desired_ids.contains_key(&id) {
+                unregister_hyperx_slot(&id);
+                unregister_trust_gxt160_slot(&id);
+            } else {
+                release_hyperx_device(&id);
+                release_trust_gxt160_device(&id);
+            }
             if let Some(worker) = workers.remove(&id) {
                 worker.handle.abort();
             }
@@ -171,6 +190,21 @@ fn reconcile_workers(state: &Arc<AppState>, workers: &mut HashMap<String, Active
                 min_interval_ms,
                 transition_secs,
             )),
+            DriverConfig::HyperX { columns, fps } => {
+                tauri::async_runtime::spawn(run_hyperx_worker(
+                    state_clone,
+                    id.clone(),
+                    columns,
+                    fps,
+                ))
+            }
+            DriverConfig::TrustGxt160 { fps } => {
+                tauri::async_runtime::spawn(run_trust_gxt160_worker(
+                    state_clone,
+                    id.clone(),
+                    fps,
+                ))
+            }
         };
 
         workers.insert(
@@ -609,6 +643,349 @@ async fn run_aqara_worker(
                         packets_sent,
                     });
                     tokio::time::sleep(Duration::from_secs(4)).await;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Non-blocking HyperX Alloy Origins USB HID worker (up to 60 FPS).
+/// Strictly releases the USB HID handle & restores onboard lighting whenever
+/// `sync_enabled == false`, `device.enabled == false`, or on USB disconnect / app exit.
+async fn run_hyperx_worker(
+    state: Arc<AppState>,
+    device_id: String,
+    columns: u16,
+    fps: u8,
+) {
+    let target_fps = fps.clamp(15, 60) as f32;
+    let frame_period = Duration::from_secs_f32(1.0 / target_fps);
+    let slot = register_hyperx_slot(&device_id);
+    let mut effects = EffectsEngine::new();
+    let mut packets_sent = 0u64;
+
+    loop {
+        let Some(device) = find_device(&state, &device_id) else {
+            release_hyperx_device(&device_id);
+            return;
+        };
+        let sync_enabled = state.config.read().sync_enabled;
+
+        // Safety guarantee: NEVER hold an open USB HID handle when sync or device is disabled!
+        if !sync_enabled || !device.enabled {
+            release_hyperx_device(&device_id);
+            state.update_device_status(DeviceRuntimeStatus {
+                id: device_id.clone(),
+                connected: false,
+                status_text: if !sync_enabled {
+                    "USB uvolněno (onboard)".to_string()
+                } else {
+                    "Pozastaveno (onboard)".to_string()
+                },
+                last_error: None,
+                fps_actual: 0.0,
+                last_color: RgbColor::BLACK,
+                packets_sent,
+            });
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+
+        // Open USB HID handle on a blocking thread so Tokio async workers stay responsive
+        let connect_res = tokio::task::spawn_blocking(HyperXDriver::connect).await;
+        let (product_name, effective_cols) = match connect_res {
+            Ok(Ok(drv)) => {
+                let name = drv.product_name.clone();
+                let cols = drv.key_columns.max(columns).clamp(8, 24) as usize;
+                *slot.lock() = Some(drv);
+                (name, cols)
+            }
+            Ok(Err(err)) => {
+                state.update_device_status(DeviceRuntimeStatus {
+                    id: device_id.clone(),
+                    connected: false,
+                    status_text: "USB klávesnice nenalezena".to_string(),
+                    last_error: Some(err),
+                    fps_actual: 0.0,
+                    last_color: RgbColor::BLACK,
+                    packets_sent,
+                });
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            Err(join_err) => {
+                warn!("HyperX connect task join error: {join_err}");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+
+        let mut tick = tokio::time::interval(frame_period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_frame = Instant::now();
+        let mut fps_window_start = Instant::now();
+        let mut frames_in_window = 0u32;
+        let mut measured_fps = target_fps;
+
+        loop {
+            tick.tick().await;
+            let now = Instant::now();
+            let dt = now.duration_since(last_frame).as_secs_f32().clamp(0.004, 0.1);
+            last_frame = now;
+
+            let Some(device) = find_device(&state, &device_id) else {
+                release_hyperx_device(&device_id);
+                return;
+            };
+            let global = state.config.read().clone();
+
+            if !global.sync_enabled || !device.enabled {
+                release_hyperx_device(&device_id);
+                state.update_device_status(DeviceRuntimeStatus {
+                    id: device_id.clone(),
+                    connected: false,
+                    status_text: "USB uvolněno (onboard)".to_string(),
+                    last_error: None,
+                    fps_actual: 0.0,
+                    last_color: RgbColor::BLACK,
+                    packets_sent,
+                });
+                break;
+            }
+
+            let audio = state.latest_audio.read().clone();
+            let mood = state.mood.read().clone();
+            let media = state.media.read().clone();
+
+            let pixels = effects.render_device_pixels(
+                &device,
+                effective_cols,
+                &audio,
+                &mood,
+                &media,
+                &global,
+                dt,
+            );
+            let avg = EffectsEngine::average_color(&pixels);
+
+            let slot_clone = Arc::clone(&slot);
+            let send_res = tokio::task::spawn_blocking(move || {
+                let mut guard = slot_clone.lock();
+                match guard.as_mut() {
+                    Some(drv) => drv.send_frame(&pixels),
+                    None => Err("USB HID handle byl uvolněn".to_string()),
+                }
+            })
+            .await;
+
+            match send_res {
+                Ok(Ok(())) => {
+                    packets_sent += 1;
+                    frames_in_window += 1;
+                    let elapsed = fps_window_start.elapsed().as_secs_f32();
+                    if elapsed >= 1.0 {
+                        measured_fps = frames_in_window as f32 / elapsed;
+                        frames_in_window = 0;
+                        fps_window_start = Instant::now();
+                    }
+
+                    state.update_device_status(DeviceRuntimeStatus {
+                        id: device_id.clone(),
+                        connected: true,
+                        status_text: format!("USB HID ({product_name})"),
+                        last_error: None,
+                        fps_actual: measured_fps,
+                        last_color: avg,
+                        packets_sent,
+                    });
+                }
+                Ok(Err(err)) => {
+                    warn!("HyperX USB HID write interrupted: {err}");
+                    release_hyperx_device(&device_id);
+                    state.update_device_status(DeviceRuntimeStatus {
+                        id: device_id.clone(),
+                        connected: false,
+                        status_text: "USB odpojeno — čekám na připojení".to_string(),
+                        last_error: Some(err),
+                        fps_actual: 0.0,
+                        last_color: RgbColor::BLACK,
+                        packets_sent,
+                    });
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                    break;
+                }
+                Err(_) => {
+                    release_hyperx_device(&device_id);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Non-blocking Trust GXT 160 Ture USB HID worker (strictly rate-limited to 1–15 FPS).
+/// Protects internal mouse memory & cursor smoothness via minimum write intervals + RGB delta-check.
+/// Immediately releases all USB HID handles whenever `sync_enabled == false`, `device.enabled == false`,
+/// or on USB disconnect / app exit.
+async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u8) {
+    let safe_fps = fps.clamp(MIN_SAFE_FPS, MAX_SAFE_FPS);
+    let tick_ms = (1000u64 / safe_fps as u64).max(67);
+    let frame_period = Duration::from_millis(tick_ms);
+    let slot = register_trust_gxt160_slot(&device_id);
+    let mut effects = EffectsEngine::new();
+    let mut packets_sent = 0u64;
+
+    loop {
+        let Some(device) = find_device(&state, &device_id) else {
+            release_trust_gxt160_device(&device_id);
+            return;
+        };
+        let sync_enabled = state.config.read().sync_enabled;
+
+        // Safety guarantee: NEVER hold an open USB HID handle when sync or device is disabled!
+        if !sync_enabled || !device.enabled {
+            release_trust_gxt160_device(&device_id);
+            state.update_device_status(DeviceRuntimeStatus {
+                id: device_id.clone(),
+                connected: false,
+                status_text: if !sync_enabled {
+                    "USB uvolněno".to_string()
+                } else {
+                    "Pozastaveno".to_string()
+                },
+                last_error: None,
+                fps_actual: 0.0,
+                last_color: RgbColor::BLACK,
+                packets_sent,
+            });
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+
+        // Open USB HID handle(s) on a blocking thread so Tokio async runtime stays responsive
+        let connect_res =
+            tokio::task::spawn_blocking(move || TrustGxt160Driver::connect(safe_fps)).await;
+        let product_name = match connect_res {
+            Ok(Ok(drv)) => {
+                let name = drv.product_name.clone();
+                *slot.lock() = Some(drv);
+                name
+            }
+            Ok(Err(err)) => {
+                state.update_device_status(DeviceRuntimeStatus {
+                    id: device_id.clone(),
+                    connected: false,
+                    status_text: "USB myš nenalezena".to_string(),
+                    last_error: Some(err),
+                    fps_actual: 0.0,
+                    last_color: RgbColor::BLACK,
+                    packets_sent,
+                });
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            Err(join_err) => {
+                warn!("Trust GXT 160 connect task join error: {join_err}");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+        };
+
+        let mut tick = tokio::time::interval(frame_period);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut last_frame = Instant::now();
+        let mut fps_window_start = Instant::now();
+        let mut writes_in_window = 0u32;
+        let mut measured_fps = 0.0f32;
+
+        loop {
+            tick.tick().await;
+            let now = Instant::now();
+            let dt = now.duration_since(last_frame).as_secs_f32().clamp(0.02, 0.25);
+            last_frame = now;
+
+            let Some(device) = find_device(&state, &device_id) else {
+                release_trust_gxt160_device(&device_id);
+                return;
+            };
+            let global = state.config.read().clone();
+
+            if !global.sync_enabled || !device.enabled {
+                release_trust_gxt160_device(&device_id);
+                state.update_device_status(DeviceRuntimeStatus {
+                    id: device_id.clone(),
+                    connected: false,
+                    status_text: "USB uvolněno".to_string(),
+                    last_error: None,
+                    fps_actual: 0.0,
+                    last_color: RgbColor::BLACK,
+                    packets_sent,
+                });
+                break;
+            }
+
+            let audio = state.latest_audio.read().clone();
+            let mood = state.mood.read().clone();
+            let media = state.media.read().clone();
+
+            // Render single-zone dominant RGB color for the Trust GXT 160 mouse
+            let pixels =
+                effects.render_device_pixels(&device, 1, &audio, &mood, &media, &global, dt);
+            let color = EffectsEngine::average_color(&pixels);
+
+            let slot_clone = Arc::clone(&slot);
+            let send_res = tokio::task::spawn_blocking(move || {
+                let mut guard = slot_clone.lock();
+                match guard.as_mut() {
+                    Some(drv) => drv.send_color(color.r, color.g, color.b),
+                    None => Err("USB HID handle byl uvolněn".to_string()),
+                }
+            })
+            .await;
+
+            match send_res {
+                Ok(Ok(dispatched)) => {
+                    if dispatched {
+                        packets_sent += 1;
+                        writes_in_window += 1;
+                    }
+                    let elapsed = fps_window_start.elapsed().as_secs_f32();
+                    if elapsed >= 1.0 {
+                        measured_fps = writes_in_window as f32 / elapsed;
+                        writes_in_window = 0;
+                        fps_window_start = Instant::now();
+                    }
+
+                    state.update_device_status(DeviceRuntimeStatus {
+                        id: device_id.clone(),
+                        connected: true,
+                        status_text: format!("USB HID ({product_name}, limit {safe_fps} FPS)"),
+                        last_error: None,
+                        fps_actual: measured_fps,
+                        last_color: color,
+                        packets_sent,
+                    });
+                }
+                Ok(Err(err)) => {
+                    warn!("Trust GXT 160 USB HID write interrupted: {err}");
+                    release_trust_gxt160_device(&device_id);
+                    state.update_device_status(DeviceRuntimeStatus {
+                        id: device_id.clone(),
+                        connected: false,
+                        status_text: "USB odpojeno — čekám na připojení".to_string(),
+                        last_error: Some(err),
+                        fps_actual: 0.0,
+                        last_color: RgbColor::BLACK,
+                        packets_sent,
+                    });
+                    tokio::time::sleep(Duration::from_millis(2500)).await;
+                    break;
+                }
+                Err(_) => {
+                    release_trust_gxt160_device(&device_id);
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                     break;
                 }
             }

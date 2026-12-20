@@ -49,15 +49,15 @@ const emit = defineEmits<{
     <!-- Minimal Editorial Empty State -->
     <div
       v-if="devices.length === 0"
-      class="party-stagger-item glass-panel rounded-[26px] px-7 py-8 flex flex-col sm:flex-row items-center justify-between gap-4"
+      class="party-stagger-item glass-panel rounded-[20px] px-7 py-8 flex flex-col sm:flex-row items-center justify-between gap-4"
     >
       <div>
         <h3 class="font-display text-base font-bold text-white/90">
           Zatím nemáte přidaná žádná světla
         </h3>
         <p class="font-ui text-xs text-white/45 mt-1">
-          Připojte WLED / Gledopto (DDP UDP 4048), Philips Hue Entertainment v2 (DTLS) nebo Aqara
-          (Home Assistant WebSocket).
+          Připojte WLED / Gledopto (DDP UDP 4048), Philips Hue Entertainment v2 (DTLS), Aqara
+          (Home Assistant WS), HyperX Alloy Origins nebo Trust GXT 160 Ture (USB HID).
         </p>
       </div>
       <button
