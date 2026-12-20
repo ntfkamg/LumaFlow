@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AppWindow,
+  ArrowUpCircle,
   Check,
   ChevronDown,
   Minus,
@@ -23,6 +24,10 @@ const props = defineProps<{
   selectedAudioDevice: string | null;
   selectedTargetPid: number | null;
   selectedTargetApp: string | null;
+  updateAvailable?: boolean;
+  latestVersion?: string | null;
+  isUpdating?: boolean;
+  updateProgress?: number;
 }>();
 
 const emit = defineEmits<{
@@ -35,6 +40,7 @@ const emit = defineEmits<{
     }
   ): void;
   (e: "refresh-audio-sources"): void;
+  (e: "open-updater"): void;
 }>();
 
 const appWindow = getCurrentWindow();
@@ -128,8 +134,9 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
-    <!-- Center: Two-Section Liquid Glass Audio Source Selector (Whole PC vs. Specific App) -->
-    <div ref="popoverRef" class="relative font-ui">
+    <!-- Center: Two-Section Liquid Glass Audio Source Selector + Discreet Update Pill -->
+    <div class="flex items-center gap-2 font-ui">
+      <div ref="popoverRef" class="relative">
       <button
         type="button"
         @click="toggleOpen"
@@ -294,6 +301,25 @@ onBeforeUnmount(() => {
           </div>
         </div>
       </Transition>
+      </div>
+
+      <!-- Discreet Liquid Glass In-App Update Badge (only shown when a signed release is available) -->
+      <button
+        v-if="updateAvailable && latestVersion"
+        type="button"
+        @click="emit('open-updater')"
+        class="glass-control rounded-full px-3 py-1.5 flex items-center gap-1.5 text-[11px] font-medium text-white/90 hover:text-white ring-1 ring-white/15 cursor-pointer"
+        :title="`Dostupná aktualizace LumaFlow v${latestVersion}`"
+      >
+        <ArrowUpCircle
+          class="w-3.5 h-3.5 text-emerald-400 shrink-0"
+          :stroke-width="1.6"
+          :class="isUpdating ? 'animate-pulse' : ''"
+        />
+        <span class="font-mono-tech">
+          {{ isUpdating ? `${updateProgress ?? 0}%` : `v${latestVersion}` }}
+        </span>
+      </button>
     </div>
 
     <!-- Right: Minimal Apple-thin Window Controls -->

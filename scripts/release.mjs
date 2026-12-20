@@ -1,92 +1,13 @@
-import { readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { rootDir, syncVersions } from "./sync-version.mjs";
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-const rootDir = resolve(__dirname, "..");
-
-const packageJsonPath = join(rootDir, "package.json");
-const tauriConfPath = join(rootDir, "src-tauri", "tauri.conf.json");
-const cargoTomlPath = join(rootDir, "src-tauri", "Cargo.toml");
 const bundleDir = join(rootDir, "src-tauri", "target", "release", "bundle");
 
 function fail(message, code = 1) {
   console.error(`\n[LumaFlow Release] CHYBA: ${message}`);
   process.exit(code);
-}
-
-function readVersion() {
-  if (!existsSync(packageJsonPath)) {
-    fail(`Soubor ${packageJsonPath} neexistuje.`);
-  }
-  let pkg;
-  try {
-    pkg = JSON.parse(readFileSync(packageJsonPath, "utf8"));
-  } catch (err) {
-    fail(`Nepodařilo se načíst package.json: ${err.message}`);
-  }
-  const version = typeof pkg.version === "string" ? pkg.version.trim() : "";
-  if (!version || !/^\d+\.\d+\.\d+([-.+][0-9A-Za-z.-]+)?$/.test(version)) {
-    fail(`Neplatná verze v package.json: "${version}"`);
-  }
-  return version;
-}
-
-function syncTauriConf(version) {
-  if (!existsSync(tauriConfPath)) {
-    fail(`Soubor ${tauriConfPath} neexistuje.`);
-  }
-  const raw = readFileSync(tauriConfPath, "utf8");
-  const conf = JSON.parse(raw);
-  if (conf.version !== version) {
-    conf.version = version;
-    writeFileSync(tauriConfPath, `${JSON.stringify(conf, null, 2)}\n`, "utf8");
-    console.log(`[LumaFlow Release] Synchronizována verze ${version} -> src-tauri/tauri.conf.json`);
-  } else {
-    console.log(`[LumaFlow Release] src-tauri/tauri.conf.json již má verzi ${version}`);
-  }
-}
-
-function syncCargoToml(version) {
-  if (!existsSync(cargoTomlPath)) {
-    fail(`Soubor ${cargoTomlPath} neexistuje.`);
-  }
-  const original = readFileSync(cargoTomlPath, "utf8");
-  const eol = original.includes("\r\n") ? "\r\n" : "\n";
-  const lines = original.split(/\r?\n/);
-
-  let inPackageSection = false;
-  let replaced = false;
-  let changed = false;
-
-  for (let i = 0; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
-    if (trimmed.startsWith("[")) {
-      inPackageSection = trimmed === "[package]";
-      continue;
-    }
-    if (inPackageSection && /^version\s*=\s*"[^"]*"/.test(trimmed)) {
-      const nextLine = lines[i].replace(/^(version\s*=\s*)"[^"]*"/, `$1"${version}"`);
-      if (nextLine !== lines[i]) {
-        lines[i] = nextLine;
-        changed = true;
-      }
-      replaced = true;
-      break;
-    }
-  }
-
-  if (!replaced) {
-    fail("Nepodařilo se najít pole `version` v sekci [package] v src-tauri/Cargo.toml.");
-  }
-
-  if (changed) {
-    writeFileSync(cargoTomlPath, lines.join(eol), "utf8");
-    console.log(`[LumaFlow Release] Synchronizována verze ${version} -> src-tauri/Cargo.toml`);
-  } else {
-    console.log(`[LumaFlow Release] src-tauri/Cargo.toml již má verzi ${version}`);
-  }
 }
 
 function collectInstallers(dir, results = []) {
@@ -104,13 +25,15 @@ function collectInstallers(dir, results = []) {
 }
 
 function main() {
-  const version = readVersion();
+  let version;
+  try {
+    version = syncVersions({ stageInGit: false });
+  } catch (err) {
+    fail(err.message);
+  }
+
   console.log(`\n=== LumaFlow Release Builder v${version} ===\n`);
-
-  syncTauriConf(version);
-  syncCargoToml(version);
-
-  console.log("\n[LumaFlow Release] Spouštím produkční build (s --features onnx)...\n");
+  console.log("[LumaFlow Release] Spouštím produkční build (s --features onnx)...\n");
 
   const npmCmd = process.platform === "win32" ? "npm.cmd" : "npm";
   const result = spawnSync(npmCmd, ["run", "tauri", "build", "--", "--features", "onnx"], {

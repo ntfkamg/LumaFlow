@@ -9,10 +9,12 @@ import GlassDock from "./components/GlassDock.vue";
 import DeviceGrid from "./components/DeviceGrid.vue";
 import DeviceModal from "./components/DeviceModal.vue";
 import AiModelModal from "./components/AiModelModal.vue";
+import UpdateModal from "./components/UpdateModal.vue";
 import { useLumaFlowState } from "./composables/useLumaFlowState";
 import { useAudioTelemetry } from "./composables/useAudioTelemetry";
 import { useDevices } from "./composables/useDevices";
 import { usePartyAnimation } from "./composables/usePartyAnimation";
+import { useUpdater } from "./composables/useUpdater";
 import { rgbToCss, type MoodKind } from "./types/lumaflow";
 
 const ambientRef = ref<InstanceType<typeof AmbientBackground> | null>(null);
@@ -76,6 +78,21 @@ const {
 
 const { showPartySlam, triggerPartySequence, disposePartyAnimation } = usePartyAnimation();
 
+const {
+  updateAvailable,
+  latestVersion,
+  releaseNotes,
+  isDownloading: isUpdating,
+  downloadProgress: updateProgress,
+  error: updateError,
+  updaterModalOpen,
+  scheduleStartupCheck,
+  downloadAndInstall,
+  openUpdaterModal,
+  closeUpdaterModal,
+  disposeUpdater,
+} = useUpdater();
+
 async function handleMoodChange(nextMood: MoodKind | null) {
   const enteredParty = await setMoodOverride(nextMood);
   if (enteredParty) {
@@ -104,12 +121,14 @@ onMounted(async () => {
   const [snap] = await Promise.all([hydrateSnapshot(), refreshAudioSources()]);
   applyAudioSnapshot(snap);
   await startSubscriptions();
+  scheduleStartupCheck(3000);
 });
 
 onBeforeUnmount(() => {
   unregisterFrame?.();
   stopSubscriptions();
   disposePartyAnimation();
+  disposeUpdater();
 });
 </script>
 
@@ -163,8 +182,13 @@ onBeforeUnmount(() => {
       :selected-audio-device="config.audio_device_name"
       :selected-target-pid="config.audio_target_pid"
       :selected-target-app="config.audio_target_app"
+      :update-available="updateAvailable"
+      :latest-version="latestVersion"
+      :is-updating="isUpdating"
+      :update-progress="updateProgress"
       @select-audio-source="selectAudioSource"
       @refresh-audio-sources="refreshAudioSources"
+      @open-updater="openUpdaterModal"
     />
 
     <!-- Clean Editorial Workspace Shell -->
@@ -274,5 +298,16 @@ onBeforeUnmount(() => {
     :status="aiModelStatus"
     @close="aiModalOpen = false"
     @updated="(s) => (aiModelStatus = s)"
+  />
+
+  <UpdateModal
+    :open="updaterModalOpen"
+    :latest-version="latestVersion"
+    :release-notes="releaseNotes"
+    :is-downloading="isUpdating"
+    :download-progress="updateProgress"
+    :error="updateError"
+    @close="closeUpdaterModal"
+    @install="downloadAndInstall"
   />
 </template>
