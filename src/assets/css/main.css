@@ -1,1 +1,244 @@
 @import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    font-family: "DM Sans", "Inter", "SF Pro Text", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+
+  html,
+  body,
+  #app {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: hidden;
+  }
+}
+
+/* Editorial Display Font (Logo, Track Title, Section Headings, Prominent Mood) */
+.font-display {
+  font-family: "Syne", "DM Sans", sans-serif;
+}
+
+/* Crisp UI Sans for Buttons, Pill Selectors, Modals & Controls */
+.font-ui {
+  font-family: "DM Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  letter-spacing: -0.01em;
+}
+
+/* Monospace Technical Readouts (BPM, FPS, IP, %, Hz) */
+.font-mono-tech {
+  font-family: "JetBrains Mono", "Inter", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   Clean 2-Orb Ambient Background (deep #09090b base, zero muddy blending)
+   ============================================================================ */
+.ambient-orb {
+  position: absolute;
+  border-radius: 9999px;
+  pointer-events: none;
+  filter: blur(120px);
+  will-change: transform, background;
+  transition: background 1.8s ease-in-out, opacity 1.5s ease-in-out;
+}
+
+@keyframes orbFloatA {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    transform: translate3d(3%, 4%, 0) scale(1.06);
+  }
+}
+
+@keyframes orbFloatB {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1.04);
+  }
+  100% {
+    transform: translate3d(-4%, -3%, 0) scale(0.96);
+  }
+}
+
+.orb-float-a {
+  animation: orbFloatA 24s ease-in-out infinite alternate;
+}
+
+.orb-float-b {
+  animation: orbFloatB 28s ease-in-out infinite alternate;
+}
+
+/* ============================================================================
+   Pure visionOS / macOS Liquid Glass Surfaces (minimalist, crisp, quiet)
+   ============================================================================ */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.045);
+  backdrop-filter: blur(40px) saturate(160%);
+  -webkit-backdrop-filter: blur(40px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 20px 44px -18px rgba(0, 0, 0, 0.55);
+}
+
+.glass-popover {
+  background: rgba(18, 18, 22, 0.84);
+  backdrop-filter: blur(44px) saturate(180%);
+  -webkit-backdrop-filter: blur(44px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 24px 54px -12px rgba(0, 0, 0, 0.72);
+}
+
+.glass-control {
+  background: rgba(255, 255, 255, 0.055);
+  transition: background 180ms ease, color 180ms ease, transform 160ms ease;
+}
+
+.glass-control:hover {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.glass-control:active {
+  transform: scale(0.97);
+}
+
+.glass-segment-track {
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.glass-input {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.glass-input:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ============================================================================
+   Apple Control Center Minimalist Slider
+   ============================================================================ */
+input[type="range"].apple-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.14);
+  outline: none;
+  cursor: pointer;
+}
+
+input[type="range"].apple-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+input[type="range"].apple-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.18);
+}
+
+/* ============================================================================
+   Subtle Vue 3 Transitions
+   ============================================================================ */
+.track-morph-enter-active,
+.track-morph-leave-active {
+  transition:
+    opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.track-morph-enter-from {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.track-morph-leave-to {
+  opacity: 0;
+  transform: scale(1.02);
+}
+
+.popover-fade-enter-active,
+.popover-fade-leave-active {
+  transition:
+    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.popover-fade-enter-from,
+.popover-fade-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.97);
+}
+
+.mode-fade-enter-active,
+.mode-fade-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.mode-fade-enter-from,
+.mode-fade-leave-to {
+  opacity: 0;
+}
+
+.modal-backdrop-enter-active,
+.modal-backdrop-leave-active {
+  transition: opacity 220ms ease;
+}
+
+.modal-backdrop-enter-from,
+.modal-backdrop-leave-to {
+  opacity: 0;
+}
+
+.modal-backdrop-enter-active .modal-sheet,
+.modal-backdrop-leave-active .modal-sheet {
+  transition:
+    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.modal-backdrop-enter-from .modal-sheet {
+  opacity: 0;
+  transform: scale(0.95) translateY(8px);
+}
+
+.modal-backdrop-leave-to .modal-sheet {
+  opacity: 0;
+  transform: scale(0.97) translateY(4px);
+}
+
+/* Discreet Scrollbar */
+.glass-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.glass-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+.glass-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}

@@ -1,14 +1,452 @@
-// Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
+mod ai_engine;
+mod audio;
+mod color;
+mod drivers;
+mod effects;
+mod spotify;
+mod state;
+
+use crate::drivers::hue::{HueEntertainmentArea, HuePairingResult};
+use crate::state::{
+    AiModelStatus, AppConfig, AppSnapshot, AppState, AudioAppSession, AudioTelemetry, BassStyle,
+    DeviceConfig, EffectStyle, LightMode, MoodKind, RgbColor,
+};
+use std::sync::Arc;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, Manager, State};
+use tracing::{info, warn};
+
 #[tauri::command]
-fn greet(name: &str) -> String {
-    format!("Hello, {}! You've been greeted from Rust!", name)
+fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppSnapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+fn list_audio_devices() -> Vec<String> {
+    audio::list_loopback_devices()
+}
+
+#[tauri::command]
+fn list_audio_apps() -> Vec<AudioAppSession> {
+    audio::list_audio_apps()
+}
+
+#[tauri::command]
+fn set_audio_source(
+    state: State<'_, Arc<AppState>>,
+    audio_device_name: Option<String>,
+    audio_target_pid: Option<u32>,
+    audio_target_app: Option<String>,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.audio_device_name = audio_device_name;
+        cfg.audio_target_pid = audio_target_pid;
+        cfg.audio_target_app = audio_target_app;
+    }
+    state.bump_config_revision();
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_sync_enabled(
+    state: State<'_, Arc<AppState>>,
+    sync_enabled: bool,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.sync_enabled = sync_enabled;
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+/// Streams real-time 60 Hz AudioTelemetry directly to the frontend `<canvas>` visualizer
+/// via a low-overhead Tauri v2 IPC Channel.
+#[tauri::command]
+fn subscribe_audio_telemetry(
+    state: State<'_, Arc<AppState>>,
+    on_frame: Channel<AudioTelemetry>,
+) {
+    let mut rx = state.audio_tx.subscribe();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match rx.recv().await {
+                Ok(frame) => {
+                    if on_frame.send(frame).is_err() {
+                        break;
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn set_global_mode(state: State<'_, Arc<AppState>>, mode: LightMode) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.global_mode = mode;
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_mood_override(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+    mood_override: Option<MoodKind>,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.mood_override = mood_override;
+    }
+    state.save_config()?;
+    ai_engine::refresh_mood_palette_now(&state, &app_handle);
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_effect_style(
+    state: State<'_, Arc<AppState>>,
+    effect_style: EffectStyle,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.effect_style = effect_style;
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_palette_only(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+    palette_only: bool,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.palette_only = palette_only;
+    }
+    state.save_config()?;
+    ai_engine::refresh_mood_palette_now(&state, &app_handle);
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_beat_blackout(
+    state: State<'_, Arc<AppState>>,
+    beat_blackout: bool,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.beat_blackout = beat_blackout;
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[derive(serde::Deserialize)]
+struct GlobalSettingsPatch {
+    global_brightness: Option<f32>,
+    global_static_color: Option<RgbColor>,
+    global_use_album_color: Option<bool>,
+    global_bass_style: Option<BassStyle>,
+    audio_sensitivity: Option<f32>,
+    audio_device_name: Option<Option<String>>,
+    mood_override: Option<Option<MoodKind>>,
+    effect_style: Option<EffectStyle>,
+    palette_only: Option<bool>,
+    beat_blackout: Option<bool>,
+}
+
+#[tauri::command]
+fn update_global_settings(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+    patch: GlobalSettingsPatch,
+) -> Result<AppConfig, String> {
+    let mut audio_changed = false;
+    let mut mood_changed = false;
+    {
+        let mut cfg = state.config.write();
+        if let Some(b) = patch.global_brightness {
+            cfg.global_brightness = b.clamp(0.0, 1.0);
+        }
+        if let Some(c) = patch.global_static_color {
+            cfg.global_static_color = c;
+        }
+        if let Some(use_album) = patch.global_use_album_color {
+            cfg.global_use_album_color = use_album;
+        }
+        if let Some(style) = patch.global_bass_style {
+            cfg.global_bass_style = style;
+        }
+        if let Some(sens) = patch.audio_sensitivity {
+            cfg.audio_sensitivity = sens.clamp(0.2, 3.0);
+        }
+        if let Some(dev_opt) = patch.audio_device_name {
+            if cfg.audio_device_name != dev_opt {
+                cfg.audio_device_name = dev_opt;
+                audio_changed = true;
+            }
+        }
+        if let Some(m_opt) = patch.mood_override {
+            if cfg.mood_override != m_opt {
+                cfg.mood_override = m_opt;
+                mood_changed = true;
+            }
+        }
+        if let Some(ef) = patch.effect_style {
+            cfg.effect_style = ef;
+        }
+        if let Some(po) = patch.palette_only {
+            if cfg.palette_only != po {
+                cfg.palette_only = po;
+                mood_changed = true;
+            }
+        }
+        if let Some(bb) = patch.beat_blackout {
+            cfg.beat_blackout = bb;
+        }
+    }
+    if audio_changed {
+        state.bump_config_revision();
+    }
+    if mood_changed {
+        ai_engine::refresh_mood_palette_now(&state, &app_handle);
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn get_ai_model_status(state: State<'_, Arc<AppState>>) -> AiModelStatus {
+    state.refresh_model_status_from_disk()
+}
+
+#[tauri::command]
+async fn download_ai_model(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+    custom_url: Option<String>,
+) -> Result<AiModelStatus, String> {
+    ai_engine::download_ai_model(Arc::clone(&state), app_handle, custom_url).await
+}
+
+#[tauri::command]
+fn delete_ai_model(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+) -> Result<AiModelStatus, String> {
+    ai_engine::delete_ai_model(&state, &app_handle)
+}
+
+#[tauri::command]
+fn open_models_folder(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    ai_engine::open_models_folder(&state)
+}
+
+#[tauri::command]
+fn upsert_device(
+    state: State<'_, Arc<AppState>>,
+    mut device: DeviceConfig,
+) -> Result<AppConfig, String> {
+    if device.id.trim().is_empty() {
+        device.id = uuid::Uuid::new_v4().to_string();
+    }
+    device.brightness = device.brightness.clamp(0.0, 1.0);
+
+    {
+        let mut cfg = state.config.write();
+        if let Some(existing) = cfg.devices.iter_mut().find(|d| d.id == device.id) {
+            *existing = device;
+        } else {
+            cfg.devices.push(device);
+        }
+    }
+    state.bump_config_revision();
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn delete_device(state: State<'_, Arc<AppState>>, device_id: String) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.devices.retain(|d| d.id != device_id);
+    }
+    state.bump_config_revision();
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_device_mode(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    mode_override: Option<LightMode>,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        if let Some(dev) = cfg.devices.iter_mut().find(|d| d.id == device_id) {
+            dev.mode_override = mode_override;
+        } else {
+            return Err("Device not found".to_string());
+        }
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_device_enabled(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    enabled: bool,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        if let Some(dev) = cfg.devices.iter_mut().find(|d| d.id == device_id) {
+            dev.enabled = enabled;
+        } else {
+            return Err("Device not found".to_string());
+        }
+    }
+    state.bump_config_revision();
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_device_brightness(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    brightness: f32,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        if let Some(dev) = cfg.devices.iter_mut().find(|d| d.id == device_id) {
+            dev.brightness = brightness.clamp(0.0, 1.0);
+        } else {
+            return Err("Device not found".to_string());
+        }
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_device_static_color(
+    state: State<'_, Arc<AppState>>,
+    device_id: String,
+    color: RgbColor,
+    use_album_color: bool,
+) -> Result<AppConfig, String> {
+    {
+        let mut cfg = state.config.write();
+        if let Some(dev) = cfg.devices.iter_mut().find(|d| d.id == device_id) {
+            dev.static_color = color;
+            dev.use_album_color = use_album_color;
+        } else {
+            return Err("Device not found".to_string());
+        }
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+async fn pair_hue_bridge(bridge_ip: String) -> Result<HuePairingResult, String> {
+    drivers::hue::pair_hue_bridge(&bridge_ip).await
+}
+
+#[tauri::command]
+async fn list_hue_entertainment_areas(
+    bridge_ip: String,
+    username: String,
+) -> Result<Vec<HueEntertainmentArea>, String> {
+    drivers::hue::list_entertainment_areas(&bridge_ip, &username).await
+}
+
+#[tauri::command]
+async fn test_ha_connection(
+    ha_url: String,
+    access_token: String,
+    entity_id: String,
+) -> Result<String, String> {
+    drivers::aqara::test_ha_connection(&ha_url, &access_token, &entity_id).await
+}
+
+#[tauri::command]
+fn media_control(action: String) -> Result<(), String> {
+    spotify::send_media_command(&action)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("lumaflow=info,warn")),
+        )
+        .try_init();
+
+    let app_state = AppState::new();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .manage(Arc::clone(&app_state))
+        .setup(move |app| {
+            #[cfg(target_os = "windows")]
+            if let Some(window) = app.get_webview_window("main") {
+                match window_vibrancy::apply_acrylic(&window, Some((10, 12, 22, 85))) {
+                    Ok(()) => info!("Windows 11 Acrylic vibrancy applied to main window"),
+                    Err(e) => warn!("Could not apply Windows Acrylic vibrancy: {e}"),
+                }
+            }
+
+            let handle = app.handle().clone();
+            audio::spawn_audio_engine(Arc::clone(&app_state));
+            spotify::spawn_smtc_monitor(Arc::clone(&app_state), handle.clone());
+            ai_engine::spawn_ai_engine(Arc::clone(&app_state), handle.clone());
+            drivers::spawn_lighting_supervisor(Arc::clone(&app_state), handle);
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_snapshot,
+            list_audio_devices,
+            list_audio_apps,
+            set_audio_source,
+            set_sync_enabled,
+            subscribe_audio_telemetry,
+            set_global_mode,
+            set_mood_override,
+            set_effect_style,
+            set_palette_only,
+            set_beat_blackout,
+            update_global_settings,
+            get_ai_model_status,
+            download_ai_model,
+            delete_ai_model,
+            open_models_folder,
+            upsert_device,
+            delete_device,
+            set_device_mode,
+            set_device_enabled,
+            set_device_brightness,
+            set_device_static_color,
+            pair_hue_bridge,
+            list_hue_entertainment_areas,
+            test_ha_connection,
+            media_control,
+        ])
         .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .expect("error while running LumaFlow");
 }
