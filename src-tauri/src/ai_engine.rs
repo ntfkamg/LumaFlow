@@ -9,14 +9,41 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
-/// Fast AI Light Director tick (~250ms) for low-latency SongPhase (Drop / BuildUp / Breakdown) detection.
+/// Fast AI Light Director tick (250ms) for low-latency SongPhase (Drop / BuildUp / Breakdown) detection.
 const DIRECTOR_TICK_INTERVAL: Duration = Duration::from_millis(250);
-/// Full mood classification runs every 5 director ticks (~1.25s) with hysteresis.
-const MOOD_CLASSIFY_EVERY_TICKS: u8 = 5;
+/// Mood inference (ONNX / heuristic) runs every 4 director ticks = exact 1.0 s interval.
+const MOOD_CLASSIFY_EVERY_TICKS: u8 = 4;
+/// Sliding audio feature window (~3.5 s) fed into each 1.0 s inference call.
+const SLIDING_FEATURE_WINDOW: Duration = Duration::from_millis(3500);
 const BEAT_WINDOW: Duration = Duration::from_secs(8);
+/// Require 2 consecutive matching 1.0 s predictions (~2 s) before switching active mood mid-track.
 const HYSTERESIS_REQUIRED_TICKS: u8 = 2;
+
+/// Structured output from a single mood inference pass (ONNX or heuristic fallback).
+#[derive(Debug, Clone)]
+pub struct ClassificationOutput {
+    pub mood: MoodKind,
+    pub confidence: f32,
+    pub source: &'static str,
+    pub elapsed: Duration,
+    pub class_probs: Vec<(MoodKind, f32)>,
+}
+
+impl ClassificationOutput {
+    /// Formats top raw class probabilities compactly for structured logging.
+    pub fn format_top_probs(&self, limit: usize) -> String {
+        let mut sorted = self.class_probs.clone();
+        sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
+        sorted
+            .into_iter()
+            .take(limit)
+            .map(|(m, p)| format!("{m:?}:{:.2}", p))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
 
 /// 8-dimensional normalized acoustic feature vector compatible with both the
 /// deterministic heuristic classifier and an optional ONNX mood classification model.
@@ -125,22 +152,40 @@ impl MoodClassifier {
         }
     }
 
-    pub fn classify(&mut self, features: AcousticFeatureVector) -> (MoodKind, f32, &'static str) {
+    pub fn classify(&mut self, features: AcousticFeatureVector) -> ClassificationOutput {
+        let started = Instant::now();
         #[cfg(feature = "onnx")]
         if let Some(session) = self.onnx_session.as_mut() {
-            if let Ok(result) = Self::infer_onnx(session, features) {
-                return (result.0, result.1, "onnx");
+            match Self::infer_onnx(session, features) {
+                Ok((mood, confidence, class_probs)) => {
+                    return ClassificationOutput {
+                        mood,
+                        confidence,
+                        source: "onnx",
+                        elapsed: started.elapsed(),
+                        class_probs,
+                    };
+                }
+                Err(err) => {
+                    debug!("ONNX inference step fallback to heuristic: {err}");
+                }
             }
         }
-        let (mood, confidence) = Self::classify_heuristic(features);
-        (mood, confidence, "heuristic")
+        let (mood, confidence, class_probs) = Self::classify_heuristic(features);
+        ClassificationOutput {
+            mood,
+            confidence,
+            source: "heuristic",
+            elapsed: started.elapsed(),
+            class_probs,
+        }
     }
 
     #[cfg(feature = "onnx")]
     fn infer_onnx(
         session: &mut ort::session::Session,
         features: AcousticFeatureVector,
-    ) -> Result<(MoodKind, f32), String> {
+    ) -> Result<(MoodKind, f32, Vec<(MoodKind, f32)>), String> {
         let input = features.as_slice();
         let tensor = ort::value::Value::from_array(([1usize, 8usize], input.to_vec()))
             .map_err(|e| format!("ONNX tensor error: {e}"))?;
@@ -167,12 +212,7 @@ impl MoodClassifier {
         let sum: f32 = exps.iter().sum::<f32>().max(1e-6);
         let probs: Vec<f32> = exps.iter().map(|e| e / sum).collect();
 
-        let (best_idx, &best_prob) = probs
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.total_cmp(b.1))
-            .unwrap_or((0, &0.5));
-        let mood = match best_idx {
+        let idx_to_mood = |idx: usize| match idx {
             0 => MoodKind::Chill,
             1 => MoodKind::Wild,
             2 => MoodKind::Party,
@@ -182,14 +222,30 @@ impl MoodClassifier {
             6 => MoodKind::Aggressive,
             _ => MoodKind::Focus,
         };
-        Ok((mood, best_prob.clamp(0.0, 1.0)))
+
+        let class_probs: Vec<(MoodKind, f32)> = probs
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| (idx_to_mood(i), p.clamp(0.0, 1.0)))
+            .collect();
+
+        let (best_idx, &best_prob) = probs
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap_or((0, &0.5));
+        Ok((idx_to_mood(best_idx), best_prob.clamp(0.0, 1.0), class_probs))
     }
 
     /// Enhanced deterministic acoustic classifier spanning Chill, Focus, Dark,
     /// Euphoric, Energetic, Wild, and Aggressive.
-    pub fn classify_heuristic(f: AcousticFeatureVector) -> (MoodKind, f32) {
+    pub fn classify_heuristic(f: AcousticFeatureVector) -> (MoodKind, f32, Vec<(MoodKind, f32)>) {
         if f.rms_mean < 0.025 {
-            return (MoodKind::Focus, 0.86);
+            return (
+                MoodKind::Focus,
+                0.86,
+                vec![(MoodKind::Focus, 0.86), (MoodKind::Chill, 0.14)],
+            );
         }
 
         let score_aggressive = (0.36 * f.bass_dynamics
@@ -238,6 +294,18 @@ impl MoodClassifier {
             (MoodKind::Focus, score_focus),
         ];
 
+        let max_s = candidates
+            .iter()
+            .map(|(_, s)| *s)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let exps: Vec<(MoodKind, f32)> = candidates
+            .iter()
+            .map(|&(m, s)| (m, ((s - max_s) * 4.0).exp()))
+            .collect();
+        let sum_e: f32 = exps.iter().map(|(_, e)| *e).sum::<f32>().max(1e-6);
+        let class_probs: Vec<(MoodKind, f32)> =
+            exps.into_iter().map(|(m, e)| (m, e / sum_e)).collect();
+
         let mut sorted = candidates;
         sorted.sort_by(|a, b| b.1.total_cmp(&a.1));
 
@@ -245,44 +313,69 @@ impl MoodClassifier {
         let runner_up = sorted[1];
         let margin = (best.1 - runner_up.1).clamp(0.0, 0.5);
         let confidence = (0.56 + margin * 0.85).clamp(0.54, 0.98);
-        (best.0, confidence)
+        (best.0, confidence, class_probs)
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FeatureSample {
+    at: Instant,
+    sub_bass: f32,
+    bass: f32,
+    mid: f32,
+    high: f32,
+    rms: f32,
+    centroid_hz: f32,
+}
+
+/// Sliding-window acoustic feature buffer (~3.5 s) sampled every 1.0 s for snappy,
+/// non-choppy ONNX / heuristic mood inference.
 struct WindowAccumulator {
-    samples: usize,
-    sub_bass_sum: f32,
-    bass_values: Vec<f32>,
-    mid_sum: f32,
-    high_sum: f32,
-    rms_sum: f32,
-    centroid_sum: f32,
+    samples: VecDeque<FeatureSample>,
     beat_times: VecDeque<Instant>,
 }
 
 impl WindowAccumulator {
     fn new() -> Self {
         Self {
-            samples: 0,
-            sub_bass_sum: 0.0,
-            bass_values: Vec::with_capacity(128),
-            mid_sum: 0.0,
-            high_sum: 0.0,
-            rms_sum: 0.0,
-            centroid_sum: 0.0,
+            samples: VecDeque::with_capacity(256),
             beat_times: VecDeque::with_capacity(64),
         }
     }
 
+    /// Flushes all buffered audio samples & beat timestamps (called on SMTC track change).
+    fn reset(&mut self) {
+        self.samples.clear();
+        self.beat_times.clear();
+    }
+
+    fn evict_stale(&mut self, now: Instant) {
+        while let Some(front) = self.samples.front() {
+            if now.duration_since(front.at) > SLIDING_FEATURE_WINDOW {
+                self.samples.pop_front();
+            } else {
+                break;
+            }
+        }
+        while let Some(&front) = self.beat_times.front() {
+            if now.duration_since(front) > BEAT_WINDOW {
+                self.beat_times.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
     fn push(&mut self, frame: &AudioTelemetry, now: Instant) {
-        self.samples += 1;
-        self.sub_bass_sum += frame.bands[0];
-        self.bass_values
-            .push((frame.bands[0] + frame.bands[1]) * 0.5);
-        self.mid_sum += frame.bands[2];
-        self.high_sum += frame.bands[3];
-        self.rms_sum += frame.rms;
-        self.centroid_sum += frame.spectral_centroid_hz;
+        self.samples.push_back(FeatureSample {
+            at: now,
+            sub_bass: frame.bands[0],
+            bass: (frame.bands[0] + frame.bands[1]) * 0.5,
+            mid: frame.bands[2],
+            high: frame.bands[3],
+            rms: frame.rms,
+            centroid_hz: frame.spectral_centroid_hz,
+        });
 
         if frame.beat {
             let can_record = self
@@ -294,13 +387,8 @@ impl WindowAccumulator {
                 self.beat_times.push_back(now);
             }
         }
-        while let Some(&front) = self.beat_times.front() {
-            if now.duration_since(front) > BEAT_WINDOW {
-                self.beat_times.pop_front();
-            } else {
-                break;
-            }
-        }
+
+        self.evict_stale(now);
     }
 
     fn estimate_bpm(&self) -> f32 {
@@ -329,27 +417,46 @@ impl WindowAccumulator {
         bpm
     }
 
-    fn extract_and_reset(&mut self) -> (AcousticFeatureVector, f32, f32, f32) {
-        let n = self.samples.max(1) as f32;
-        let sub_bass_mean = (self.sub_bass_sum / n).clamp(0.0, 1.0);
-        let mid_mean = (self.mid_sum / n).clamp(0.0, 1.0);
-        let high_mean = (self.high_sum / n).clamp(0.0, 1.0);
-        let rms_mean = (self.rms_sum / n).clamp(0.0, 1.0);
-        let centroid_hz = self.centroid_sum / n;
+    /// Computes features over the active ~3.5 s sliding window WITHOUT discarding recent context.
+    fn extract_sliding(&mut self, now: Instant) -> (AcousticFeatureVector, f32, f32, f32) {
+        self.evict_stale(now);
+        let n = self.samples.len().max(1) as f32;
 
-        let bass_mean = if self.bass_values.is_empty() {
+        let mut sub_bass_sum = 0.0f32;
+        let mut bass_sum = 0.0f32;
+        let mut mid_sum = 0.0f32;
+        let mut high_sum = 0.0f32;
+        let mut rms_sum = 0.0f32;
+        let mut centroid_sum = 0.0f32;
+
+        for s in &self.samples {
+            sub_bass_sum += s.sub_bass;
+            bass_sum += s.bass;
+            mid_sum += s.mid;
+            high_sum += s.high;
+            rms_sum += s.rms;
+            centroid_sum += s.centroid_hz;
+        }
+
+        let sub_bass_mean = (sub_bass_sum / n).clamp(0.0, 1.0);
+        let mid_mean = (mid_sum / n).clamp(0.0, 1.0);
+        let high_mean = (high_sum / n).clamp(0.0, 1.0);
+        let rms_mean = (rms_sum / n).clamp(0.0, 1.0);
+        let centroid_hz = centroid_sum / n;
+
+        let bass_mean = if self.samples.is_empty() {
             0.0
         } else {
-            self.bass_values.iter().sum::<f32>() / self.bass_values.len() as f32
+            bass_sum / n
         };
-        let bass_var = if self.bass_values.is_empty() {
+        let bass_var = if self.samples.is_empty() {
             0.0
         } else {
-            self.bass_values
+            self.samples
                 .iter()
-                .map(|v| (v - bass_mean).powi(2))
+                .map(|s| (s.bass - bass_mean).powi(2))
                 .sum::<f32>()
-                / self.bass_values.len() as f32
+                / n
         };
         let bass_dynamics = (bass_var.sqrt() * 2.8).clamp(0.0, 1.0);
 
@@ -364,14 +471,6 @@ impl WindowAccumulator {
         let high_ratio = (high_mean / energy_total).clamp(0.0, 1.0);
         let beat_density = (self.beat_times.len() as f32 / 16.0).clamp(0.0, 1.0);
 
-        self.samples = 0;
-        self.sub_bass_sum = 0.0;
-        self.bass_values.clear();
-        self.mid_sum = 0.0;
-        self.high_sum = 0.0;
-        self.rms_sum = 0.0;
-        self.centroid_sum = 0.0;
-
         let features = AcousticFeatureVector {
             bpm_norm,
             centroid_norm,
@@ -383,6 +482,63 @@ impl WindowAccumulator {
             beat_density,
         };
         (features, bpm, centroid_hz, bass_dynamics)
+    }
+}
+
+/// Lightweight mood hysteresis controller:
+/// - Mid-track: requires `HYSTERESIS_REQUIRED_TICKS` (2 consecutive 1.0 s predictions = ~2 s)
+///   before switching active mood, filtering out one-off noise spikes.
+/// - On track change (`reset_for_track`): clears pending history & cooldown so the very first
+///   evaluation of the new song activates immediately.
+struct MoodStabilizer {
+    active_mood: MoodKind,
+    pending_mood: Option<MoodKind>,
+    pending_streak: u8,
+    awaiting_first_eval: bool,
+}
+
+impl MoodStabilizer {
+    fn new(initial: MoodKind) -> Self {
+        Self {
+            active_mood: initial,
+            pending_mood: None,
+            pending_streak: 0,
+            awaiting_first_eval: true,
+        }
+    }
+
+    fn reset_for_track(&mut self) {
+        self.pending_mood = None;
+        self.pending_streak = 0;
+        self.awaiting_first_eval = true;
+    }
+
+    fn update(&mut self, raw_mood: MoodKind) -> (MoodKind, bool) {
+        let prev = self.active_mood;
+        if self.awaiting_first_eval {
+            self.active_mood = raw_mood;
+            self.pending_mood = None;
+            self.pending_streak = 0;
+            self.awaiting_first_eval = false;
+            return (self.active_mood, self.active_mood != prev);
+        }
+
+        if raw_mood == self.active_mood {
+            self.pending_mood = None;
+            self.pending_streak = 0;
+        } else if self.pending_mood == Some(raw_mood) {
+            self.pending_streak += 1;
+            if self.pending_streak >= HYSTERESIS_REQUIRED_TICKS {
+                self.active_mood = raw_mood;
+                self.pending_mood = None;
+                self.pending_streak = 0;
+            }
+        } else {
+            self.pending_mood = Some(raw_mood);
+            self.pending_streak = 1;
+        }
+
+        (self.active_mood, self.active_mood != prev)
     }
 }
 
@@ -1019,9 +1175,8 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
         let mut tick = tokio::time::interval(DIRECTOR_TICK_INTERVAL);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
-        let mut active_ai_mood = MoodKind::Chill;
-        let mut pending_mood: Option<MoodKind> = None;
-        let mut pending_streak: u8 = 0;
+        let mut mood_stabilizer = MoodStabilizer::new(MoodKind::Chill);
+        let mut last_mood_track_sig = String::new();
         let mut director_tick_counter: u8 = 0;
 
         loop {
@@ -1038,6 +1193,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                     }
                 }
                 _ = tick.tick() => {
+                    let now = Instant::now();
                     let rev = state.current_model_revision();
                     if rev != last_model_rev {
                         last_model_rev = rev;
@@ -1057,6 +1213,19 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         )
                     };
 
+                    // On SMTC track change: reset sliding feature buffer, mood history & hysteresis
+                    // so the very first 1.0 s inference of the new song applies immediately!
+                    let track_changed = !track_sig.is_empty()
+                        && track_sig != "|"
+                        && track_sig != last_mood_track_sig;
+                    if track_changed {
+                        last_mood_track_sig = track_sig.clone();
+                        acc.reset();
+                        mood_stabilizer.reset_for_track();
+                        director_tick_counter = 0;
+                        debug!("SMTC track changed -> reset sliding mood window & hysteresis ({track_sig})");
+                    }
+
                     // Dual-window SongPhase evaluation anchored to SMTC timeline
                     let (song_phase, phase_intensity, phase_changed) = director.evaluate(
                         &latest_audio,
@@ -1065,29 +1234,34 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         has_session,
                         position_secs,
                         duration_secs,
-                        Instant::now(),
+                        now,
                     );
 
                     director_tick_counter = director_tick_counter.wrapping_add(1);
                     let run_full_mood = director_tick_counter % MOOD_CLASSIFY_EVERY_TICKS == 0;
 
                     if run_full_mood {
-                        let (features, bpm, centroid_hz, bass_dynamics) = acc.extract_and_reset();
-                        let (raw_mood, confidence, source) = classifier.classify(features);
+                        let (features, bpm, centroid_hz, bass_dynamics) = acc.extract_sliding(now);
+                        let result = classifier.classify(features);
+                        let (active_ai_mood, mood_switched) = mood_stabilizer.update(result.mood);
 
-                        if raw_mood == active_ai_mood {
-                            pending_mood = None;
-                            pending_streak = 0;
-                        } else if pending_mood == Some(raw_mood) {
-                            pending_streak += 1;
-                            if pending_streak >= HYSTERESIS_REQUIRED_TICKS {
-                                active_ai_mood = raw_mood;
-                                pending_mood = None;
-                                pending_streak = 0;
-                            }
+                        let probs_summary = result.format_top_probs(4);
+                        if mood_switched || !latest_audio.is_silent {
+                            info!(
+                                "AI mood [{}] {:.2}ms | probs=[{}] -> active={:?}",
+                                result.source,
+                                result.elapsed.as_secs_f64() * 1000.0,
+                                probs_summary,
+                                active_ai_mood
+                            );
                         } else {
-                            pending_mood = Some(raw_mood);
-                            pending_streak = 1;
+                            debug!(
+                                "AI mood [{}] {:.2}ms (silent) | probs=[{}] -> active={:?}",
+                                result.source,
+                                result.elapsed.as_secs_f64() * 1000.0,
+                                probs_summary,
+                                active_ai_mood
+                            );
                         }
 
                         let (mood_override, palette_only) = {
@@ -1104,7 +1278,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                             song_phase,
                             phase_intensity,
                             directed_effect,
-                            confidence: if mood_override.is_some() { 1.0 } else { confidence },
+                            confidence: if mood_override.is_some() { 1.0 } else { result.confidence },
                             estimated_bpm: bpm,
                             spectral_centroid_hz: centroid_hz,
                             bass_dynamics,
@@ -1114,7 +1288,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                             engine_source: if classifier.is_onnx_active() {
                                 "onnx".to_string()
                             } else {
-                                source.to_string()
+                                result.source.to_string()
                             },
                             is_override: mood_override.is_some(),
                         };
@@ -1451,5 +1625,57 @@ mod tests {
     #[test]
     fn onnx_feature_is_enabled_by_default() {
         assert!(cfg!(feature = "onnx"));
+    }
+
+    #[test]
+    fn sliding_window_retains_recent_and_evicts_stale() {
+        let mut acc = WindowAccumulator::new();
+        let t0 = Instant::now();
+        acc.push(&make_frame(0.20, 0.20, 0.20, 0.0), t0);
+        acc.push(
+            &make_frame(0.80, 0.80, 0.80, 0.0),
+            t0 + Duration::from_secs(2),
+        );
+
+        // At t0 + 3.0s both samples are within 3.5s sliding window -> average RMS ~0.50
+        let (f1, _, _, _) = acc.extract_sliding(t0 + Duration::from_secs(3));
+        assert!((f1.rms_mean - 0.50).abs() < 0.02);
+        // Sliding extraction must NOT wipe buffered samples
+        assert_eq!(acc.samples.len(), 2);
+
+        // At t0 + 4.0s the sample at t0 is > 3.5s old and evicted -> only 0.80 remains
+        let (f2, _, _, _) = acc.extract_sliding(t0 + Duration::from_secs(4));
+        assert!((f2.rms_mean - 0.80).abs() < 0.02);
+        assert_eq!(acc.samples.len(), 1);
+
+        // Reset clears everything on track change
+        acc.reset();
+        assert!(acc.samples.is_empty());
+    }
+
+    #[test]
+    fn mood_stabilizer_hysteresis_and_instant_track_reset() {
+        let mut stab = MoodStabilizer::new(MoodKind::Chill);
+
+        // First evaluation of track applies immediately
+        let (m0, switched0) = stab.update(MoodKind::Energetic);
+        assert_eq!(m0, MoodKind::Energetic);
+        assert!(switched0);
+
+        // Single noisy tick does NOT switch mood
+        let (m1, switched1) = stab.update(MoodKind::Dark);
+        assert_eq!(m1, MoodKind::Energetic);
+        assert!(!switched1);
+
+        // Second consecutive identical tick (~2s) activates new mood
+        let (m2, switched2) = stab.update(MoodKind::Dark);
+        assert_eq!(m2, MoodKind::Dark);
+        assert!(switched2);
+
+        // Track change resets hysteresis -> first evaluation applies immediately
+        stab.reset_for_track();
+        let (m3, switched3) = stab.update(MoodKind::Euphoric);
+        assert_eq!(m3, MoodKind::Euphoric);
+        assert!(switched3);
     }
 }
