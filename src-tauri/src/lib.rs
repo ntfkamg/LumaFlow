@@ -3,6 +3,7 @@ mod audio;
 mod color;
 mod drivers;
 mod effects;
+mod reccobeats;
 mod spotify;
 mod state;
 

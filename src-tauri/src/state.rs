@@ -1,4 +1,5 @@
 pub use crate::color::RgbColor;
+use crate::reccobeats::ReccoAudioFeatures;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -453,11 +454,52 @@ impl Default for AppConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReccoBeatsStatus {
+    /// "idle" | "ok" | "cached" | "rate_limited" | "cooldown_429" | "unavailable"
+    pub state: String,
+    pub retry_after_secs: u64,
+    pub message: Option<String>,
+}
+
+impl Default for ReccoBeatsStatus {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            retry_after_secs: 0,
+            message: None,
+        }
+    }
+}
+
+impl ReccoBeatsStatus {
+    pub fn rate_limited(retry_after_secs: u64) -> Self {
+        Self {
+            state: "rate_limited".to_string(),
+            retry_after_secs,
+            message: Some(format!(
+                "ReccoBeats API: paused to prevent overload (too many skips) — using local AI fallback (retry in {retry_after_secs}s)."
+            )),
+        }
+    }
+
+    pub fn cooldown_429(retry_after_secs: u64) -> Self {
+        Self {
+            state: "cooldown_429".to_string(),
+            retry_after_secs,
+            message: Some(format!(
+                "ReccoBeats API: rate limit reached (429) — using local AI fallback (retry in {retry_after_secs}s)."
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppSnapshot {
     pub config: AppConfig,
     pub media: MediaState,
     pub mood: MoodState,
     pub ai_model_status: AiModelStatus,
+    pub reccobeats_status: ReccoBeatsStatus,
     pub device_statuses: HashMap<String, DeviceRuntimeStatus>,
     pub audio_active: bool,
     pub audio_device: String,
@@ -470,10 +512,21 @@ pub const DEFAULT_AI_MODEL_URL: &str =
     "https://huggingface.co/Xenova/ast-finetuned-audioset-10-10-0.4593/resolve/main/onnx/model_quantized.onnx";
 pub const DEFAULT_AI_MODEL_EXPECTED_MB: f32 = 86.0;
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackMoodHint {
+    pub track_sig: String,
+    pub mood: MoodKind,
+    pub features: ReccoAudioFeatures,
+    pub matched_title: String,
+    pub matched_artist: String,
+}
+
 pub struct AppState {
     pub config: RwLock<AppConfig>,
     pub media: RwLock<MediaState>,
     pub mood: RwLock<MoodState>,
+    pub track_mood_hint: RwLock<Option<TrackMoodHint>>,
+    pub reccobeats_status: RwLock<ReccoBeatsStatus>,
     pub ai_model_status: RwLock<AiModelStatus>,
     pub device_statuses: RwLock<HashMap<String, DeviceRuntimeStatus>>,
     pub latest_audio: RwLock<AudioTelemetry>,
@@ -517,6 +570,8 @@ impl AppState {
             config: RwLock::new(config),
             media: RwLock::new(MediaState::default()),
             mood: RwLock::new(MoodState::default()),
+            track_mood_hint: RwLock::new(None),
+            reccobeats_status: RwLock::new(ReccoBeatsStatus::default()),
             ai_model_status: RwLock::new(initial_model_status),
             device_statuses: RwLock::new(statuses),
             latest_audio: RwLock::new(AudioTelemetry::default()),
@@ -632,6 +687,7 @@ impl AppState {
             media: self.media.read().clone(),
             mood: self.mood.read().clone(),
             ai_model_status: self.ai_model_status.read().clone(),
+            reccobeats_status: self.reccobeats_status.read().clone(),
             device_statuses: self.device_statuses.read().clone(),
             audio_active: audio.active,
             audio_device: audio.device_name.clone(),

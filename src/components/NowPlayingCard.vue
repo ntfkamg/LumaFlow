@@ -7,6 +7,7 @@ import {
   SkipBack,
   SkipForward,
   ChevronRight,
+  Clock,
 } from "lucide-vue-next";
 import {
   moodLabel,
@@ -15,6 +16,7 @@ import {
   type AiModelStatus,
   type MediaState,
   type MoodState,
+  type ReccoBeatsStatus,
   type RgbColor,
 } from "../types/lumaflow";
 
@@ -22,6 +24,7 @@ const props = defineProps<{
   media: MediaState;
   mood: MoodState;
   aiModelStatus: AiModelStatus;
+  reccobeatsStatus: ReccoBeatsStatus;
   accentColor: RgbColor;
 }>();
 
@@ -45,7 +48,39 @@ const aiLabel = computed(() => {
   if (props.aiModelStatus.state === "downloading") {
     return `Stahování ${Math.round(props.aiModelStatus.progress_percent)}%`;
   }
+  if (props.mood.engine_source === "reccobeats") {
+    return props.reccobeatsStatus.state === "cached"
+      ? "ReccoBeats API (cached)"
+      : "ReccoBeats API";
+  }
   return props.mood.engine_source === "onnx" ? "ONNX AI" : "Heuristic AI";
+});
+
+const reccoLimitWarning = computed<string | null>(() => {
+  const st = props.reccobeatsStatus;
+  if (st.state === "rate_limited") {
+    return (
+      st.message ||
+      `ReccoBeats API: paused to prevent overload (too many skips) — using local AI fallback (retry in ${st.retry_after_secs}s).`
+    );
+  }
+  if (st.state === "cooldown_429") {
+    return (
+      st.message ||
+      `ReccoBeats API: rate limit reached (429) — using local AI fallback (retry in ${st.retry_after_secs}s).`
+    );
+  }
+  return null;
+});
+
+const reccoSourceNote = computed<string | null>(() => {
+  if (reccoLimitWarning.value || props.mood.is_override) return null;
+  if (props.mood.engine_source === "reccobeats") {
+    return props.reccobeatsStatus.state === "cached"
+      ? "Mood source: ReccoBeats API (cached)"
+      : "Mood source: ReccoBeats API";
+  }
+  return null;
 });
 </script>
 
@@ -208,6 +243,25 @@ const aiLabel = computed(() => {
           />
         </div>
       </button>
+
+      <!-- Transparent ReccoBeats API Fair-Use / Source Notice -->
+      <Transition name="mode-fade" mode="out-in">
+        <div
+          v-if="reccoLimitWarning"
+          key="recco-warn"
+          class="rounded-xl bg-amber-500/10 border border-amber-400/20 px-3 py-1.5 flex items-center gap-2 text-[10.5px] font-ui text-amber-200/90 leading-snug"
+        >
+          <Clock class="w-3.5 h-3.5 text-amber-300/85 shrink-0" :stroke-width="1.6" />
+          <span class="truncate" :title="reccoLimitWarning">{{ reccoLimitWarning }}</span>
+        </div>
+        <div
+          v-else-if="reccoSourceNote"
+          key="recco-ok"
+          class="px-1 text-[10.5px] font-ui text-white/40 truncate"
+        >
+          {{ reccoSourceNote }}
+        </div>
+      </Transition>
     </div>
   </section>
 </template>

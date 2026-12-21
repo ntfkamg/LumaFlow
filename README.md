@@ -14,10 +14,10 @@
 
 - **Low-Latency Audio Engine (WASAPI Loopback):** Captures system audio directly from Windows using Rust (`cpal` + `rustfft`) without needing a microphone or virtual audio cables.
 - **Native Spotify Integration (Zero OAuth):** Reads track metadata, playback state, and album artwork in real time via Windows **System Media Transport Controls (SMTC)** and extracts dominant color palettes automatically.
-- **AI Light Director & `SongPhase` Detection:** Tracks short-term vs. long-term energy, beat density, and spectral features every ~250 ms to classify track structure (`Intro`, `Verse`, `BuildUp`, `Drop`, `Breakdown`, `Outro`) and dynamically choreograph effects in `EffectStyle::Auto`. Includes local mood classification with **ONNX Runtime (`ort`)** support.
+- **Hybrid AI Light Director & `SongPhase` Detection:** Fetches initial track mood and audio features (energy, valence, tempo, mode) on track change via the **ReccoBeats API** with local caching, then tracks short-term vs. long-term energy, beat density, and spectral features every ~250 ms to classify track structure (`Intro`, `Verse`, `BuildUp`, `Drop`, `Breakdown`, `Outro`) and choreograph effects in `EffectStyle::Auto`. Includes local mood classification fallback with **ONNX Runtime (`ort`)** running on a **1.0 s inference interval** over a **3.5 s sliding window**, featuring lightweight **hysteresis (`MoodStabilizer`, ~2 s)** to prevent flicker and **instant track-change resets** via SMTC.
 - **Smart HSV Palette Enrichment:** Automatically evaluates album cover hue spread and saturation. When artwork is monochromatic or washed out (< 45° hue spread), LumaFlow boosts saturation and generates complementary/triadic contrasts—especially in concert mode.
 - **Concert-Grade `PAAAARTY` Mode:** High-contrast stage-lighting engine featuring symmetrical center bursts, dual BPM-synced sweep spotlights, and ~120–175 ms Gaussian blinder flashes on drops and strong beats.
-- **Authentic Liquid Glass UI & 60 FPS Visualizer:** Frameless Windows 11 window utilizing native Acrylic vibrancy (`window-vibrancy`), layered refraction filters, ambient reactive backdrop orbs, and a hardware-accelerated HTML5 `<canvas>` spectrum (`SpectrumCanvas`) with optical glow, peak-decay columns, and beat bloom.
+- **Authentic Liquid Glass UI & 60 FPS Visualizer:** Frameless Windows 11 window utilizing native dark **Mica vibrancy (`window-vibrancy`)**, explicit taskbar icon handling (`WM_SETICON`), layered refraction filters, ambient reactive backdrop orbs, and a hardware-accelerated HTML5 `<canvas>` spectrum (`SpectrumCanvas`) with optical glow, peak-decay columns, and beat bloom.
 - **Signed Auto-Updates:** Integrated Tauri v2 Updater with cryptographic signature verification fetching releases from GitHub Actions (`latest.json`).
 
 ---
@@ -47,8 +47,9 @@ LumaFlow/
 └── src-tauri/src/            # Rust backend (async Tokio tasks & dedicated threads)
     ├── audio.rs              # WASAPI Loopback capture, FFT, beat detection
     ├── spotify.rs            # Windows SMTC metadata & album palette extraction
+    ├── reccobeats.rs         # ReccoBeats API track-mood lookup & local cache
     ├── color.rs              # Shared RGB/HSV math & smart palette enrichment
-    ├── ai_engine.rs          # SongPhase Light Director & heuristic/ONNX mood engine
+    ├── ai_engine.rs          # SongPhase Light Director, 1s sliding-window ONNX mood engine & MoodStabilizer
     ├── effects.rs            # Standard & PAAAARTY concert effect generators
     ├── state.rs              # Shared app state & mode management
     └── drivers/
@@ -60,12 +61,23 @@ LumaFlow/
 
 ---
 
-## 🤝 Requesting Support for New Devices
+## 🤝 Contributing & Proposing New Devices
 
-Want to see your lights, LED strips, or peripherals supported in LumaFlow? Open a **GitHub Issue** in this repository using the [Device Support Request](https://github.com/ntfkamg/LumaFlow/issues/new?template=device_request.md) template and include:
+Because we don't own every light strip, lamp, or RGB peripheral out there, **we have no way to personally test or verify drivers for hardware we don't have on hand**. Therefore, support for new devices is **purely a community-driven proposal/effort** — if you want to add your device, someone with access to the actual hardware will need to build and verify it.
+
+You are very welcome to open a **Pull Request** (or use an **AI CLI** assistant to help scaffold a driver following the existing patterns in `src-tauri/src/drivers/`).
+
+If you'd like to share a proposal or gather notes for anyone else who might want to pick it up, you can open a **GitHub Issue** using the [Device Support Request](https://github.com/ntfkamg/LumaFlow/issues/new?template=device_request.md) template and include:
 
 - **Brand & exact model** (e.g., *Corsair K70 RGB Pro*, *Nanoleaf Shapes*, *Govee H6199*).
 - **Connection type & protocol** (USB HID, Wi-Fi/LAN API, Bluetooth, Zigbee via Home Assistant, etc.).
 - **USB Vendor ID / Product ID** *(for USB peripherals — found in Windows Device Manager → Details → Hardware Ids)*.
 - **Control docs / existing libraries** (links to official API docs, OpenRGB/SignalRGB references, or GitHub repos if available).
 - **Layout details** (e.g., ANSI/ISO keyboard layout, number of LED zones/pixels).
+
+---
+
+## 🙏 Acknowledgements
+
+- **ReccoBeats API:** Used for optional initial track mood and audio feature lookup (with automatic local ONNX fallback when offline or unavailable).
+- **Tauri**, **Vue 3**, **ONNX Runtime (`ort`)**, **`cpal`**, **`rustfft`**, and **`window-vibrancy`**, which power the core app.kolikj

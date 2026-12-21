@@ -211,6 +211,12 @@ export interface AiModelStatus {
   model_url: string;
 }
 
+export interface ReccoBeatsStatus {
+  state: "idle" | "ok" | "cached" | "rate_limited" | "cooldown_429" | "unavailable" | string;
+  retry_after_secs: number;
+  message: string | null;
+}
+
 export interface AudioAppSession {
   pid: number;
   exe_name: string;
@@ -329,6 +335,7 @@ export interface AppSnapshot {
   media: MediaState;
   mood: MoodState;
   ai_model_status: AiModelStatus;
+  reccobeats_status: ReccoBeatsStatus;
   device_statuses: Record<string, DeviceRuntimeStatus>;
   audio_active: boolean;
   audio_device: string;

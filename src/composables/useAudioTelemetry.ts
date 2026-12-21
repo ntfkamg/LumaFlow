@@ -10,13 +10,15 @@ import type {
   DeviceRuntimeStatus,
   MediaState,
   MoodState,
+  ReccoBeatsStatus,
 } from "../types/lumaflow";
 import { useLumaFlowState } from "./useLumaFlowState";
 
 type FrameListener = (frame: AudioTelemetry) => void;
 
 export function useAudioTelemetry() {
-  const { config, media, mood, aiModelStatus, deviceStatuses } = useLumaFlowState();
+  const { config, media, mood, aiModelStatus, reccobeatsStatus, deviceStatuses } =
+    useLumaFlowState();
 
   const audioActive = ref(false);
   const audioDeviceName = ref("");
@@ -109,6 +111,9 @@ export function useAudioTelemetry() {
       }),
       await listen<AiModelStatus>("lumaflow://ai-model-progress", (e) => {
         aiModelStatus.value = e.payload;
+      }),
+      await listen<ReccoBeatsStatus>("lumaflow://reccobeats-status", (e) => {
+        reccobeatsStatus.value = e.payload;
       }),
       await listen<Record<string, DeviceRuntimeStatus>>("lumaflow://device-statuses", (e) => {
         deviceStatuses.value = e.payload;

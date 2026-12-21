@@ -27,6 +27,7 @@ const {
   media,
   mood,
   aiModelStatus,
+  reccobeatsStatus,
   deviceStatuses,
   aiModalOpen,
   primaryAccent,
@@ -200,6 +201,7 @@ onBeforeUnmount(() => {
           :media="media"
           :mood="mood"
           :ai-model-status="aiModelStatus"
+          :reccobeats-status="reccobeatsStatus"
           :accent-color="primaryAccent"
           @media-action="sendMediaAction"
           @pick-swatch="(c) => setGlobalStaticColor(c, false)"

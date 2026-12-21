@@ -11,6 +11,7 @@ import {
   type MediaState,
   type MoodKind,
   type MoodState,
+  type ReccoBeatsStatus,
   type RgbColor,
 } from "../types/lumaflow";
 
@@ -79,6 +80,12 @@ const aiModelStatus = ref<AiModelStatus>({
   model_url: "",
 });
 
+const reccobeatsStatus = ref<ReccoBeatsStatus>({
+  state: "idle",
+  retry_after_secs: 0,
+  message: null,
+});
+
 const deviceStatuses = ref<Record<string, DeviceRuntimeStatus>>({});
 const aiModalOpen = ref(false);
 
@@ -129,6 +136,7 @@ export function useLumaFlowState() {
     media.value = snap.media;
     mood.value = snap.mood;
     aiModelStatus.value = snap.ai_model_status;
+    reccobeatsStatus.value = snap.reccobeats_status;
     deviceStatuses.value = snap.device_statuses;
     return snap;
   }
@@ -205,6 +213,7 @@ export function useLumaFlowState() {
     media,
     mood,
     aiModelStatus,
+    reccobeatsStatus,
     deviceStatuses,
     aiModalOpen,
     primaryAccent,

@@ -1,7 +1,8 @@
 use crate::color::{enrich_palette_smart, palette_avg_saturation, palette_hue_spread};
+use crate::reccobeats;
 use crate::state::{
-    AiModelStatus, AppState, AudioTelemetry, EffectStyle, MoodKind, MoodState, RgbColor, SongPhase,
-    DEFAULT_AI_MODEL_URL,
+    AiModelStatus, AppState, AudioTelemetry, EffectStyle, MoodKind, MoodState, ReccoBeatsStatus,
+    RgbColor, SongPhase, TrackMoodHint, DEFAULT_AI_MODEL_URL,
 };
 use std::collections::VecDeque;
 use std::path::Path;
@@ -1093,42 +1094,81 @@ pub fn mood_profile(mood: MoodKind) -> (f32, &'static str) {
 }
 
 /// Immediately updates the active MoodState palette & override flag (used when user clicks
-/// a mood pill or when Spotify switches tracks) without waiting for the next AI window.
+/// a mood pill, when Spotify switches tracks, or when ReccoBeats resolves a track's mood)
+/// without waiting for the next AI window.
 pub fn refresh_mood_palette_now(state: &Arc<AppState>, app_handle: &AppHandle) {
     let (mood_override, palette_only) = {
         let cfg = state.config.read();
         (cfg.mood_override, cfg.palette_only)
     };
-    let album_palette = state.media.read().dominant_palette.clone();
+    let (track_sig, album_palette) = {
+        let m = state.media.read();
+        (
+            format!("{}|{}", m.title, m.artist),
+            m.dominant_palette.clone(),
+        )
+    };
+    let matching_hint = state
+        .track_mood_hint
+        .read()
+        .clone()
+        .filter(|h| !track_sig.is_empty() && h.track_sig == track_sig);
     let current = state.mood.read().clone();
 
-    let effective_mood = mood_override.unwrap_or(current.mood);
-    let palette = harmonize_palette(
-        effective_mood,
-        &album_palette,
-        palette_only,
-        current.estimated_bpm,
-    );
+    let (effective_mood, engine_source, confidence, estimated_bpm) =
+        if let Some(override_mood) = mood_override {
+            (
+                override_mood,
+                current.engine_source.clone(),
+                1.0,
+                current.estimated_bpm,
+            )
+        } else if let Some(hint) = matching_hint {
+            let bpm = if current.estimated_bpm > 0.0 {
+                current.estimated_bpm
+            } else if hint.features.tempo > 0.0 {
+                hint.features.tempo
+            } else {
+                0.0
+            };
+            (hint.mood, "reccobeats".to_string(), 0.94, bpm)
+        } else {
+            (
+                current.mood,
+                current.engine_source.clone(),
+                current.confidence,
+                current.estimated_bpm,
+            )
+        };
+
+    let palette = harmonize_palette(effective_mood, &album_palette, palette_only, estimated_bpm);
     let (transition_speed, effect_style) = mood_profile(effective_mood);
     let directed_effect = direct_effect_for(current.song_phase, effective_mood);
 
     let updated = MoodState {
         mood: effective_mood,
         directed_effect,
-        confidence: if mood_override.is_some() {
-            1.0
-        } else {
-            current.confidence
-        },
+        confidence,
+        estimated_bpm,
         palette,
         transition_speed,
         effect_style: effect_style.to_string(),
+        engine_source,
         is_override: mood_override.is_some(),
         ..current
     };
 
     *state.mood.write() = updated.clone();
     let _ = app_handle.emit("lumaflow://mood-update", &updated);
+}
+
+fn publish_reccobeats_status(
+    state: &Arc<AppState>,
+    app_handle: &AppHandle,
+    status: ReccoBeatsStatus,
+) {
+    *state.reccobeats_status.write() = status.clone();
+    let _ = app_handle.emit("lumaflow://reccobeats-status", &status);
 }
 
 pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
@@ -1177,6 +1217,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
 
         let mut mood_stabilizer = MoodStabilizer::new(MoodKind::Chill);
         let mut last_mood_track_sig = String::new();
+        let mut pending_recco_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut director_tick_counter: u8 = 0;
 
         loop {
@@ -1201,9 +1242,20 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                     }
 
                     let latest_audio = state.latest_audio.read().clone();
-                    let (track_sig, is_playing, has_session, position_secs, duration_secs, album_palette) = {
+                    let (
+                        track_title,
+                        track_artist,
+                        track_sig,
+                        is_playing,
+                        has_session,
+                        position_secs,
+                        duration_secs,
+                        album_palette,
+                    ) = {
                         let m = state.media.read();
                         (
+                            m.title.clone(),
+                            m.artist.clone(),
                             format!("{}|{}", m.title, m.artist),
                             m.is_playing,
                             m.has_session,
@@ -1213,17 +1265,128 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         )
                     };
 
-                    // On SMTC track change: reset sliding feature buffer, mood history & hysteresis
-                    // so the very first 1.0 s inference of the new song applies immediately!
+                    // On SMTC track change:
+                    // 1) Cancel any pending debounced ReccoBeats HTTP lookup from a previous quick skip
+                    // 2) Reset sliding feature buffer, mood history & hysteresis
+                    // 3) Serve cache hits instantaneously (0 ms); otherwise debounce 1.5 s before HTTP lookup
                     let track_changed = !track_sig.is_empty()
                         && track_sig != "|"
                         && track_sig != last_mood_track_sig;
                     if track_changed {
+                        if let Some(prev_task) = pending_recco_task.take() {
+                            prev_task.abort();
+                        }
                         last_mood_track_sig = track_sig.clone();
                         acc.reset();
                         mood_stabilizer.reset_for_track();
                         director_tick_counter = 0;
-                        debug!("SMTC track changed -> reset sliding mood window & hysteresis ({track_sig})");
+                        *state.track_mood_hint.write() = None;
+                        debug!("SMTC track changed -> reset sliding mood window ({track_sig})");
+
+                        if !track_title.trim().is_empty() && !track_artist.trim().is_empty() {
+                            if let Some(cached_entry) =
+                                reccobeats::lookup_cached(&track_artist, &track_title)
+                            {
+                                if let Some(recco) = cached_entry {
+                                    *state.track_mood_hint.write() = Some(TrackMoodHint {
+                                        track_sig: track_sig.clone(),
+                                        mood: recco.mood,
+                                        features: recco.features,
+                                        matched_title: recco.matched_title,
+                                        matched_artist: recco.matched_artist,
+                                    });
+                                    publish_reccobeats_status(
+                                        &state,
+                                        &app_handle,
+                                        ReccoBeatsStatus {
+                                            state: "cached".to_string(),
+                                            retry_after_secs: 0,
+                                            message: Some(
+                                                "Mood source: ReccoBeats API (cached)".to_string(),
+                                            ),
+                                        },
+                                    );
+                                    refresh_mood_palette_now(&state, &app_handle);
+                                } else if let Some(limit_st) =
+                                    reccobeats::current_rate_limit_status()
+                                {
+                                    publish_reccobeats_status(&state, &app_handle, limit_st);
+                                } else {
+                                    publish_reccobeats_status(
+                                        &state,
+                                        &app_handle,
+                                        ReccoBeatsStatus {
+                                            state: "unavailable".to_string(),
+                                            retry_after_secs: 0,
+                                            message: None,
+                                        },
+                                    );
+                                }
+                            } else {
+                                let state_lookup = Arc::clone(&state);
+                                let handle_lookup = app_handle.clone();
+                                let expected_sig = track_sig.clone();
+                                let artist_q = track_artist.clone();
+                                let title_q = track_title.clone();
+
+                                pending_recco_task = Some(tokio::spawn(async move {
+                                    // Fair-use debounce: wait ~1.5 s so rapid track skipping never spams API
+                                    tokio::time::sleep(reccobeats::TRACK_CHANGE_DEBOUNCE).await;
+
+                                    let still_same = {
+                                        let m = state_lookup.media.read();
+                                        format!("{}|{}", m.title, m.artist) == expected_sig
+                                    };
+                                    if !still_same {
+                                        return;
+                                    }
+
+                                    let outcome = reccobeats::fetch_track_mood_with_status(
+                                        &artist_q, &title_q,
+                                    )
+                                    .await;
+                                    let (maybe_recco, status) = outcome.into_parts();
+
+                                    // Always propagate transparent rate-limit / 429 cooldown notices
+                                    if status.state == "rate_limited"
+                                        || status.state == "cooldown_429"
+                                    {
+                                        publish_reccobeats_status(
+                                            &state_lookup,
+                                            &handle_lookup,
+                                            status,
+                                        );
+                                        return;
+                                    }
+
+                                    // Guard against stale async responses if user already skipped track
+                                    let current_sig = {
+                                        let m = state_lookup.media.read();
+                                        format!("{}|{}", m.title, m.artist)
+                                    };
+                                    if current_sig == expected_sig {
+                                        publish_reccobeats_status(
+                                            &state_lookup,
+                                            &handle_lookup,
+                                            status,
+                                        );
+                                        if let Some(recco) = maybe_recco {
+                                            *state_lookup.track_mood_hint.write() =
+                                                Some(TrackMoodHint {
+                                                    track_sig: expected_sig,
+                                                    mood: recco.mood,
+                                                    features: recco.features,
+                                                    matched_title: recco.matched_title,
+                                                    matched_artist: recco.matched_artist,
+                                                });
+                                            refresh_mood_palette_now(&state_lookup, &handle_lookup);
+                                        }
+                                    } else {
+                                        debug!("Discarding stale ReccoBeats response for '{artist_q} - {title_q}'");
+                                    }
+                                }));
+                            }
+                        }
                     }
 
                     // Dual-window SongPhase evaluation anchored to SMTC timeline
@@ -1241,35 +1404,79 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                     let run_full_mood = director_tick_counter % MOOD_CLASSIFY_EVERY_TICKS == 0;
 
                     if run_full_mood {
-                        let (features, bpm, centroid_hz, bass_dynamics) = acc.extract_sliding(now);
-                        let result = classifier.classify(features);
-                        let (active_ai_mood, mood_switched) = mood_stabilizer.update(result.mood);
-
-                        let probs_summary = result.format_top_probs(4);
-                        if mood_switched || !latest_audio.is_silent {
-                            info!(
-                                "AI mood [{}] {:.2}ms | probs=[{}] -> active={:?}",
-                                result.source,
-                                result.elapsed.as_secs_f64() * 1000.0,
-                                probs_summary,
-                                active_ai_mood
-                            );
-                        } else {
-                            debug!(
-                                "AI mood [{}] {:.2}ms (silent) | probs=[{}] -> active={:?}",
-                                result.source,
-                                result.elapsed.as_secs_f64() * 1000.0,
-                                probs_summary,
-                                active_ai_mood
-                            );
+                        // Tick live retry-after countdown for UI while rate-limited / 429 cooldown is active
+                        let prev_recco_state = state.reccobeats_status.read().state.clone();
+                        if prev_recco_state == "rate_limited" || prev_recco_state == "cooldown_429"
+                        {
+                            let refreshed = reccobeats::current_rate_limit_status()
+                                .unwrap_or_else(ReccoBeatsStatus::default);
+                            publish_reccobeats_status(&state, &app_handle, refreshed);
                         }
+
+                        let (features, local_bpm, centroid_hz, bass_dynamics) =
+                            acc.extract_sliding(now);
+
+                        // Check if ReccoBeats resolved a primary mood for the active track
+                        let active_recco_hint = state
+                            .track_mood_hint
+                            .read()
+                            .clone()
+                            .filter(|h| !track_sig.is_empty() && h.track_sig == track_sig);
+
+                        let (active_ai_mood, confidence, engine_source, effective_bpm) =
+                            if let Some(hint) = active_recco_hint {
+                                // Primary mood & palette held from ReccoBeats; local audio drives
+                                // SongPhase, beat dynamics, intensity, drops, and breakdowns.
+                                let bpm = if local_bpm > 0.0 {
+                                    local_bpm
+                                } else {
+                                    hint.features.tempo.max(0.0)
+                                };
+                                (hint.mood, 0.94, "reccobeats".to_string(), bpm)
+                            } else {
+                                // Automatic fallback to local 1.0 s ONNX / heuristic classifier + MoodStabilizer
+                                let result = classifier.classify(features);
+                                let (stabilized, mood_switched) =
+                                    mood_stabilizer.update(result.mood);
+
+                                let probs_summary = result.format_top_probs(4);
+                                if mood_switched || !latest_audio.is_silent {
+                                    info!(
+                                        "AI mood [{}] {:.2}ms | probs=[{}] -> active={:?}",
+                                        result.source,
+                                        result.elapsed.as_secs_f64() * 1000.0,
+                                        probs_summary,
+                                        stabilized
+                                    );
+                                } else {
+                                    debug!(
+                                        "AI mood [{}] {:.2}ms (silent) | probs=[{}] -> active={:?}",
+                                        result.source,
+                                        result.elapsed.as_secs_f64() * 1000.0,
+                                        probs_summary,
+                                        stabilized
+                                    );
+                                }
+
+                                let src = if classifier.is_onnx_active() {
+                                    "onnx".to_string()
+                                } else {
+                                    result.source.to_string()
+                                };
+                                (stabilized, result.confidence, src, local_bpm)
+                            };
 
                         let (mood_override, palette_only) = {
                             let cfg = state.config.read();
                             (cfg.mood_override, cfg.palette_only)
                         };
                         let effective_mood = mood_override.unwrap_or(active_ai_mood);
-                        let palette = harmonize_palette(effective_mood, &album_palette, palette_only, bpm);
+                        let palette = harmonize_palette(
+                            effective_mood,
+                            &album_palette,
+                            palette_only,
+                            effective_bpm,
+                        );
                         let (transition_speed, effect_style) = mood_profile(effective_mood);
                         let directed_effect = direct_effect_for(song_phase, effective_mood);
 
@@ -1278,18 +1485,14 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                             song_phase,
                             phase_intensity,
                             directed_effect,
-                            confidence: if mood_override.is_some() { 1.0 } else { result.confidence },
-                            estimated_bpm: bpm,
+                            confidence: if mood_override.is_some() { 1.0 } else { confidence },
+                            estimated_bpm: effective_bpm,
                             spectral_centroid_hz: centroid_hz,
                             bass_dynamics,
                             palette,
                             transition_speed,
                             effect_style: effect_style.to_string(),
-                            engine_source: if classifier.is_onnx_active() {
-                                "onnx".to_string()
-                            } else {
-                                result.source.to_string()
-                            },
+                            engine_source,
                             is_override: mood_override.is_some(),
                         };
 
