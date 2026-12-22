@@ -9,7 +9,10 @@ import {
   RefreshCw,
   ChevronDown,
 } from "lucide-vue-next";
+import { useI18n } from "../i18n/useI18n";
 import type { AiModelStatus } from "../types/lumaflow";
+
+const { t } = useI18n();
 
 const props = defineProps<{
   open: boolean;
@@ -120,16 +123,16 @@ async function handleRefresh() {
     <Transition name="modal-backdrop">
       <div
         v-if="open"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
         @click.self="emit('close')"
       >
         <div
-          class="modal-sheet glass-popover w-full max-w-md rounded-3xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll font-ui"
+          class="modal-sheet aether-popover w-full max-w-md p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto aether-scroll font-ui"
         >
           <!-- Header -->
           <div class="flex items-start justify-between gap-3">
             <div>
-              <h2 class="font-display text-lg font-bold text-white tracking-tight">Lokální AI model</h2>
+              <h2 class="font-display text-lg font-bold text-white tracking-tight">{{ t("aiModal.title") }}</h2>
               <div class="flex items-center gap-2 mt-1 text-xs text-white/55">
                 <span class="w-1.5 h-1.5 rounded-full" :class="statusDotClass" />
                 <span>{{ statusSummary }}</span>
@@ -138,30 +141,30 @@ async function handleRefresh() {
             <button
               type="button"
               @click="emit('close')"
-              class="w-8 h-8 rounded-full glass-control flex items-center justify-center text-white/55 hover:text-white cursor-pointer"
+              class="w-8 h-8 rounded-[4px] aether-control flex items-center justify-center text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] cursor-pointer"
+              :title="t('nav.close')"
             >
               <X class="w-4 h-4" :stroke-width="1.6" />
             </button>
           </div>
 
           <p class="text-xs text-white/55 leading-relaxed">
-            Klasifikuje náladu přehrávané hudby přímo na vašem PC z audio spektra bez cloudu.
-            Dokud model není stažen, běží okamžitě vestavěná heuristika s hysterezí.
+            {{ t("aiModal.desc") }}
           </p>
 
           <!-- Clean Metadata Rows (no nested borders) -->
           <div class="flex flex-col gap-2.5 text-xs">
             <div class="flex items-center justify-between">
-              <span class="text-white/40">Soubor</span>
+              <span class="text-white/40">{{ t("aiModal.file") }}</span>
               <span class="font-mono text-white/85">{{ status.file_name }}</span>
             </div>
             <div class="flex items-center justify-between">
-              <span class="text-white/40">Velikost</span>
+              <span class="text-white/40">{{ t("aiModal.size") }}</span>
               <span class="text-white/80 tabular-nums">{{ sizeLabel }}</span>
             </div>
             <div class="flex flex-col gap-1">
               <div class="flex items-center justify-between">
-                <span class="text-white/40">Cesta</span>
+                <span class="text-white/40">{{ t("aiModal.path") }}</span>
                 <button
                   type="button"
                   @click="handleRefresh"
@@ -169,10 +172,10 @@ async function handleRefresh() {
                   class="text-[11px] text-white/45 hover:text-white flex items-center gap-1 cursor-pointer disabled:opacity-35"
                 >
                   <RefreshCw class="w-3 h-3" :stroke-width="1.6" :class="actionBusy ? 'animate-spin' : ''" />
-                  <span>Obnovit</span>
+                  <span>{{ t("nav.refresh") }}</span>
                 </button>
               </div>
-              <code class="text-[10.5px] font-mono text-white/60 bg-white/[0.04] rounded-xl px-3 py-2 break-all">
+              <code class="text-[10.5px] font-mono text-[var(--aether-text-secondary)] bg-[var(--aether-bg)] border border-[var(--aether-rule)] rounded-[4px] px-3 py-2 break-all">
                 {{ status.model_path || "%APPDATA%\\LumaFlow\\models\\mood_classifier.onnx" }}
               </code>
             </div>
@@ -204,14 +207,14 @@ async function handleRefresh() {
                 :stroke-width="1.6"
                 :class="showAdvancedUrl ? 'rotate-180' : ''"
               />
-              <span>Vlastní URL modelu</span>
+              <span>{{ t("aiModal.customUrl") }}</span>
             </button>
             <input
               v-if="showAdvancedUrl"
               v-model="customUrl"
               type="url"
               :placeholder="status.model_url || 'https://.../mood_classifier.onnx'"
-              class="glass-input w-full rounded-xl px-3 py-2 text-xs text-white font-mono mt-2"
+              class="aether-input w-full px-3 py-2 text-xs font-mono mt-2"
             />
           </div>
 
@@ -224,15 +227,14 @@ async function handleRefresh() {
           </p>
 
           <!-- Footer Actions -->
-          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.07]">
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[var(--aether-rule)]">
             <button
               type="button"
               @click="handleOpenFolder"
-              class="glass-control rounded-full px-3 py-1.5 text-xs text-white/75 hover:text-white flex items-center gap-1.5 cursor-pointer"
-              title="Otevřít složku pro vložení vlastního .onnx modelu"
+              class="aether-control px-3 py-1.5 text-xs flex items-center gap-1.5 cursor-pointer"
             >
-              <FolderOpen class="w-3.5 h-3.5" :stroke-width="1.6" />
-              <span>Složka</span>
+              <FolderOpen class="w-3.5 h-3.5" :stroke-width="1.5" />
+              <span>{{ t("aiModal.folder") }}</span>
             </button>
 
             <div class="flex items-center gap-2">
@@ -241,20 +243,20 @@ async function handleRefresh() {
                 type="button"
                 :disabled="isDownloading || actionBusy"
                 @click="handleDelete"
-                class="glass-control rounded-full px-3 py-1.5 text-xs text-rose-300 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-35"
+                class="aether-control px-3 py-1.5 text-xs text-rose-300 hover:text-rose-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-35"
               >
-                <Trash2 class="w-3.5 h-3.5" :stroke-width="1.6" />
-                <span>Smazat</span>
+                <Trash2 class="w-3.5 h-3.5" :stroke-width="1.5" />
+                <span>{{ t("aiModal.delete") }}</span>
               </button>
 
               <button
                 type="button"
                 :disabled="isDownloading || actionBusy"
                 @click="handleDownload"
-                class="bg-white text-zinc-950 rounded-full px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 active:scale-95 transition cursor-pointer disabled:opacity-40"
+                class="bg-[var(--aether-text-primary)] text-[var(--aether-bg)] rounded-[4px] px-4 py-1.5 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 transition cursor-pointer disabled:opacity-40"
               >
-                <Download class="w-3.5 h-3.5" :stroke-width="1.6" />
-                <span>{{ isReady ? "Znovu stáhnout" : "Stáhnout model" }}</span>
+                <Download class="w-3.5 h-3.5" :stroke-width="1.5" />
+                <span>{{ isReady ? t("aiModal.redownload") : t("aiModal.download") }}</span>
               </button>
             </div>
           </div>

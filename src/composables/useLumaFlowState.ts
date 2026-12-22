@@ -16,7 +16,8 @@ import {
 } from "../types/lumaflow";
 
 const config = ref<AppConfig>({
-  sync_enabled: true,
+  sync_enabled: false,
+  language: null,
   global_mode: "auto",
   mood_override: null,
   effect_style: "auto",
@@ -61,6 +62,7 @@ const mood = ref<MoodState>({
   transition_speed: 0.35,
   effect_style: "Liquid Aurora",
   engine_source: "heuristic",
+  profile_mode: "live",
   is_override: false,
 });
 

@@ -1,10 +1,11 @@
 pub use crate::color::RgbColor;
 use crate::reccobeats::ReccoAudioFeatures;
+use crate::track_profile::{ProfileSettings, TrackProfileStore};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -150,7 +151,14 @@ pub struct MoodState {
     pub transition_speed: f32,
     pub effect_style: String,
     pub engine_source: String,
+    /// Track profile mode: "profile" (predictive .luma), "learning" (recording), or "live" (real-time)
+    #[serde(default = "default_profile_mode")]
+    pub profile_mode: String,
     pub is_override: bool,
+}
+
+fn default_profile_mode() -> String {
+    "live".to_string()
 }
 
 impl Default for MoodState {
@@ -168,6 +176,7 @@ impl Default for MoodState {
             transition_speed: 0.35,
             effect_style: "Liquid Aurora".to_string(),
             engine_source: "heuristic".to_string(),
+            profile_mode: "live".to_string(),
             is_override: false,
         }
     }
@@ -385,9 +394,13 @@ pub struct DeviceRuntimeStatus {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
-    /// Master switch pausing/resuming live lighting output while keeping spectrum & SMTC active
-    #[serde(default = "default_true")]
+    /// Master switch pausing/resuming live lighting output while keeping spectrum & SMTC active.
+    /// Defaults to `false` (Idle / Off) on first launch so lights never activate unexpectedly.
+    #[serde(default)]
     pub sync_enabled: bool,
+    /// Persisted UI language ("cs" | "en"); `None` triggers first-run system locale detection.
+    #[serde(default)]
+    pub language: Option<String>,
     #[serde(default)]
     pub global_mode: LightMode,
     /// None = Automatic (AI); Some(mood) = Manual mood override (Chill, Wild, Party, etc.)
@@ -422,6 +435,9 @@ pub struct AppConfig {
     pub audio_target_app: Option<String>,
     #[serde(default)]
     pub onnx_model_path: Option<String>,
+    /// Whitelist of SMTC sources allowed to record & play back predictive `.luma` track profiles
+    #[serde(default)]
+    pub profile_settings: ProfileSettings,
     #[serde(default)]
     pub devices: Vec<DeviceConfig>,
 }
@@ -433,7 +449,8 @@ fn default_sensitivity() -> f32 {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            sync_enabled: true,
+            sync_enabled: false,
+            language: None,
             global_mode: LightMode::Auto,
             mood_override: None,
             effect_style: EffectStyle::Auto,
@@ -448,6 +465,7 @@ impl Default for AppConfig {
             audio_target_pid: None,
             audio_target_app: None,
             onnx_model_path: None,
+            profile_settings: ProfileSettings::default(),
             devices: Vec::new(),
         }
     }
@@ -528,11 +546,14 @@ pub struct AppState {
     pub track_mood_hint: RwLock<Option<TrackMoodHint>>,
     pub reccobeats_status: RwLock<ReccoBeatsStatus>,
     pub ai_model_status: RwLock<AiModelStatus>,
+    pub profile_store: TrackProfileStore,
     pub device_statuses: RwLock<HashMap<String, DeviceRuntimeStatus>>,
     pub latest_audio: RwLock<AudioTelemetry>,
     pub audio_tx: broadcast::Sender<AudioTelemetry>,
     pub config_revision: AtomicU64,
     pub model_revision: AtomicU64,
+    /// Becomes `true` only after persisted `config.json` has been loaded & confirmed at startup.
+    pub sync_ready: AtomicBool,
     config_path: PathBuf,
     models_dir: PathBuf,
 }
@@ -544,7 +565,8 @@ impl AppState {
         let models_dir = base_dir.join("models");
         let model_path = models_dir.join(DEFAULT_AI_MODEL_FILENAME);
 
-        let config = Self::load_config_from_disk(&config_path).unwrap_or_default();
+        let loaded_from_disk = Self::load_config_from_disk(&config_path);
+        let config = loaded_from_disk.unwrap_or_default();
         let (audio_tx, _) = broadcast::channel(32);
 
         let mut statuses = HashMap::new();
@@ -554,7 +576,9 @@ impl AppState {
                 DeviceRuntimeStatus {
                     id: dev.id.clone(),
                     connected: false,
-                    status_text: if dev.enabled {
+                    status_text: if !config.sync_enabled {
+                        "Idle / Off".to_string()
+                    } else if dev.enabled {
                         "Inicializace".to_string()
                     } else {
                         "Pozastaveno".to_string()
@@ -565,22 +589,33 @@ impl AppState {
         }
 
         let initial_model_status = Self::probe_model_status(&models_dir, &model_path, "heuristic");
+        let profile_store = TrackProfileStore::load_default();
 
-        Arc::new(Self {
+        let state = Arc::new(Self {
             config: RwLock::new(config),
             media: RwLock::new(MediaState::default()),
             mood: RwLock::new(MoodState::default()),
             track_mood_hint: RwLock::new(None),
             reccobeats_status: RwLock::new(ReccoBeatsStatus::default()),
             ai_model_status: RwLock::new(initial_model_status),
+            profile_store,
             device_statuses: RwLock::new(statuses),
             latest_audio: RwLock::new(AudioTelemetry::default()),
             audio_tx,
             config_revision: AtomicU64::new(1),
             model_revision: AtomicU64::new(1),
+            sync_ready: AtomicBool::new(false),
             config_path,
             models_dir,
-        })
+        });
+        // Mark startup config hydration complete so lighting workers may evaluate `sync_enabled`
+        state.sync_ready.store(true, Ordering::Release);
+        state
+    }
+
+    /// Returns `true` ONLY when startup config is confirmed AND user has `sync_enabled == true`.
+    pub fn is_sync_active(&self) -> bool {
+        self.sync_ready.load(Ordering::Acquire) && self.config.read().sync_enabled
     }
 
     pub fn resolve_app_data_dir() -> PathBuf {

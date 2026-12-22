@@ -192,7 +192,24 @@ export interface MoodState {
   transition_speed: number;
   effect_style: string;
   engine_source: string;
+  profile_mode?: "profile" | "learning" | "live" | string;
   is_override: boolean;
+}
+
+export interface TrackProfileSummary {
+  key: string;
+  artist: string;
+  title: string;
+  duration_ms: number;
+  segment_count: number;
+  source_hint: string | null;
+}
+
+export interface ProfileSettings {
+  auto_learn_enabled: boolean;
+  enabled_native_sources: string[];
+  allow_browsers: boolean;
+  enabled_browser_sources: string[];
 }
 
 export interface AiModelStatus {
@@ -313,6 +330,7 @@ export interface DeviceRuntimeStatus {
 
 export interface AppConfig {
   sync_enabled: boolean;
+  language?: "cs" | "en" | string | null;
   global_mode: LightMode;
   mood_override: MoodKind | null;
   effect_style: EffectStyle;
@@ -327,6 +345,7 @@ export interface AppConfig {
   audio_target_pid: number | null;
   audio_target_app: string | null;
   onnx_model_path: string | null;
+  profile_settings?: ProfileSettings;
   devices: DeviceConfig[];
 }
 

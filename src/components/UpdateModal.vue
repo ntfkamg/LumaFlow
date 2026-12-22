@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ArrowUpCircle, ShieldCheck, X } from "lucide-vue-next";
+import { useI18n } from "../i18n/useI18n";
+
+const { t } = useI18n();
 
 defineProps<{
   open: boolean;
@@ -21,18 +24,18 @@ const emit = defineEmits<{
     <Transition name="modal-backdrop">
       <div
         v-if="open"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4 font-ui"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-ui"
         @click.self="emit('close')"
       >
         <div
-          class="modal-sheet glass-popover w-full max-w-md rounded-3xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll"
+          class="modal-sheet aether-popover w-full max-w-md p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto aether-scroll"
         >
           <!-- Header -->
           <div class="flex items-start justify-between gap-3">
             <div>
               <div class="flex items-center gap-2">
                 <h2 class="font-display text-lg font-bold text-white tracking-tight">
-                  Dostupná aktualizace
+                  {{ t("updateModal.title") }}
                 </h2>
                 <span
                   v-if="latestVersion"
@@ -43,7 +46,7 @@ const emit = defineEmits<{
               </div>
               <div class="flex items-center gap-1.5 mt-1 text-[11.5px] text-white/50">
                 <ShieldCheck class="w-3.5 h-3.5 text-emerald-400" :stroke-width="1.6" />
-                <span>Kryptograficky ověřený balíček z GitHub Releases</span>
+                <span>{{ t("updateModal.verified") }}</span>
               </div>
             </div>
 
@@ -51,14 +54,15 @@ const emit = defineEmits<{
               type="button"
               :disabled="isDownloading"
               @click="emit('close')"
-              class="w-8 h-8 rounded-full glass-control flex items-center justify-center text-white/55 hover:text-white disabled:opacity-35 cursor-pointer"
+              class="w-8 h-8 rounded-[4px] aether-control flex items-center justify-center text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] disabled:opacity-35 cursor-pointer"
+              :title="t('nav.close')"
             >
               <X class="w-4 h-4" :stroke-width="1.6" />
             </button>
           </div>
 
           <!-- Release Notes -->
-          <div class="rounded-[14px] bg-white/[0.04] px-4 py-3.5 text-xs text-white/75 leading-relaxed whitespace-pre-line max-h-48 overflow-y-auto glass-scroll">
+          <div class="rounded-[4px] bg-[var(--aether-bg)] border border-[var(--aether-rule)] px-4 py-3.5 text-xs text-[var(--aether-text-secondary)] leading-relaxed whitespace-pre-line max-h-48 overflow-y-auto aether-scroll">
             {{ releaseNotes || "Nová verze aplikace LumaFlow připravena k instalaci." }}
           </div>
 
@@ -84,23 +88,23 @@ const emit = defineEmits<{
           </p>
 
           <!-- Footer Actions -->
-          <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-white/[0.07]">
+          <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--aether-rule)]">
             <button
               type="button"
               :disabled="isDownloading"
               @click="emit('close')"
-              class="glass-control rounded-full px-4 py-2 text-xs font-medium text-white/70 hover:text-white disabled:opacity-35 cursor-pointer"
+              class="aether-control px-4 py-2 text-xs font-medium text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] disabled:opacity-35 cursor-pointer"
             >
-              Později
+              {{ t("updateModal.later") }}
             </button>
             <button
               type="button"
               :disabled="isDownloading"
               @click="emit('install')"
-              class="bg-white text-zinc-950 rounded-full px-5 py-2 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 active:scale-95 transition cursor-pointer disabled:opacity-45"
+              class="bg-[var(--aether-text-primary)] text-[var(--aether-bg)] rounded-[4px] px-5 py-2 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 transition cursor-pointer disabled:opacity-45"
             >
-              <ArrowUpCircle class="w-4 h-4" :stroke-width="1.75" />
-              <span>{{ isDownloading ? "Aktualizuji..." : "Aktualizovat a restartovat" }}</span>
+              <ArrowUpCircle class="w-4 h-4" :stroke-width="1.6" />
+              <span>{{ isDownloading ? t("updateModal.installing") : t("updateModal.install") }}</span>
             </button>
           </div>
         </div>

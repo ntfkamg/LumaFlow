@@ -4,6 +4,7 @@ use crate::state::{
     AiModelStatus, AppState, AudioTelemetry, EffectStyle, MoodKind, MoodState, ReccoBeatsStatus,
     RgbColor, SongPhase, TrackMoodHint, DEFAULT_AI_MODEL_URL,
 };
+use crate::track_profile::{self, LearningRecorder, LearningSample, TrackProfile};
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
@@ -543,15 +544,23 @@ impl MoodStabilizer {
     }
 }
 
-/// Dual-window song structure state machine:
-/// - Short window (~0.75 s) vs. long context window (~12.5 s) per band (RMS, Bass 20–120 Hz, Mid/High 200 Hz–8 kHz).
-/// - Per-bin positive mid/high `spectral_flux` + 2.5–3.0 s linear `mid_high_slope` for `BuildUp`.
-/// - Anchored to Windows SMTC (`position` / `duration`) so `Intro` & `Outro` never fire mid-track.
-/// - 4.5 s minimum phase dwell with immediate `Drop` interrupt from `BuildUp` / `Breakdown` (> 1.40x bass)
-///   and `Breakdown` ↔ `Verse` deadband (enter < 0.65x, exit > 0.80x).
+/// Calibrated multi-window song structure state machine (`SongPhaseDirector`):
+/// - Short EMA window (`SHORT_WINDOW_TAU = 0.75 s`): instant musical energy, sub-bass/bass (20–150 Hz),
+///   mid/high (200 Hz–8 kHz), spectral brightness (centroid), and positive spectral flux.
+/// - Medium pre-drop EMA window (`PRE_DROP_WINDOW_TAU = 3.0 s`): 2–4 s reference window for catching
+///   bass/sub-bass impact jumps even on loudness-war compressed tracks.
+/// - Long context EMA window (`LONG_WINDOW_TAU = 12.5 s`): track-level baseline for relative ratios.
+/// - Beat/onset density windows: recent `2.5 s` vs. baseline `6.5 s` (beats/sec) for Drop impact & BuildUp tightening.
+/// - SMTC timeline anchor (`position` / `duration`): `Intro` only at track start (`< 15%` or `< 20 s`, never re-entered),
+///   `Outro` only at track end (`> 85%`) with falling/low energy.
+/// - Cooldown `MIN_PHASE_DWELL_SECS = 4.5 s` with immediate `Drop` interrupt from `BuildUp`/`Breakdown`,
+///   plus `Breakdown` ↔ `Verse` deadband (RMS `< 0.68x` / `> 0.80x` and bass dropout `< 0.58x` / `> 0.76x`).
 const SHORT_WINDOW_TAU: f32 = 0.75;
+const PRE_DROP_WINDOW_TAU: f32 = 3.0;
 const LONG_WINDOW_TAU: f32 = 12.5;
-const SLOPE_WINDOW_SECS: f32 = 2.6;
+const SLOPE_WINDOW_SECS: f32 = 2.8;
+const BEAT_DENSITY_SHORT_SECS: f32 = 2.5;
+const BEAT_DENSITY_LONG_SECS: f32 = 6.5;
 const MIN_PHASE_DWELL_SECS: f32 = 4.5;
 
 /// Log-spaced spectrum bin bounds for 200 Hz–8 kHz inside AudioTelemetry::spectrum (64 bins, 24 Hz..16 kHz).
@@ -561,15 +570,23 @@ const MID_HIGH_BIN_END: usize = 57;
 struct SongPhaseDirector {
     // Short-window (~0.75 s) moving averages
     short_rms: f32,
+    short_sub_bass: f32,
     short_bass: f32,
     short_mid_high: f32,
     short_flux: f32,
+    short_centroid: f32,
+
+    // Medium pre-drop (~3.0 s) moving average for 2–4 s impact jump detection
+    mid_bass: f32,
+    mid_sub_bass: f32,
 
     // Long-window (~12.5 s) moving averages (track-level context)
     long_rms: f32,
+    long_sub_bass: f32,
     long_bass: f32,
     long_mid_high: f32,
     long_flux: f32,
+    long_centroid: f32,
 
     // Previous frame spectrum/band snapshot for positive spectral flux
     prev_mid_high_bins: Vec<f32>,
@@ -578,8 +595,12 @@ struct SongPhaseDirector {
     windows_seeded: bool,
     active_audio_secs: f32,
 
-    // Rolling ~2.6 s histories for linear slope estimation (BuildUp & Outro trend)
+    // Recent beat/onset timestamps (last ~6.5 s) for rhythmic density & BuildUp tightening
+    beat_times: VecDeque<Instant>,
+
+    // Rolling ~2.8 s histories for linear slope estimation (BuildUp & Outro trend)
     mid_high_history: VecDeque<(Instant, f32)>,
+    centroid_history: VecDeque<(Instant, f32)>,
     rms_history: VecDeque<(Instant, f32)>,
 
     // State machine & hysteresis/cooldown tracking
@@ -597,19 +618,27 @@ impl SongPhaseDirector {
         let now = Instant::now();
         Self {
             short_rms: 0.0,
+            short_sub_bass: 0.0,
             short_bass: 0.0,
             short_mid_high: 0.0,
             short_flux: 0.0,
+            short_centroid: 0.0,
+            mid_bass: 0.0,
+            mid_sub_bass: 0.0,
             long_rms: 0.0,
+            long_sub_bass: 0.0,
             long_bass: 0.0,
             long_mid_high: 0.0,
             long_flux: 0.0,
+            long_centroid: 0.0,
             prev_mid_high_bins: Vec::new(),
             prev_mid_high_scalar: 0.0,
             last_ingest_at: None,
             windows_seeded: false,
             active_audio_secs: 0.0,
+            beat_times: VecDeque::with_capacity(64),
             mid_high_history: VecDeque::with_capacity(24),
+            centroid_history: VecDeque::with_capacity(24),
             rms_history: VecDeque::with_capacity(24),
             current_phase: SongPhase::Verse,
             pending_phase: None,
@@ -623,19 +652,27 @@ impl SongPhaseDirector {
 
     fn reset_for_new_track(&mut self, track_sig: &str, now: Instant, allow_intro: bool) {
         self.short_rms = 0.0;
+        self.short_sub_bass = 0.0;
         self.short_bass = 0.0;
         self.short_mid_high = 0.0;
         self.short_flux = 0.0;
+        self.short_centroid = 0.0;
+        self.mid_bass = 0.0;
+        self.mid_sub_bass = 0.0;
         self.long_rms = 0.0;
+        self.long_sub_bass = 0.0;
         self.long_bass = 0.0;
         self.long_mid_high = 0.0;
         self.long_flux = 0.0;
+        self.long_centroid = 0.0;
         self.prev_mid_high_bins.clear();
         self.prev_mid_high_scalar = 0.0;
         self.last_ingest_at = None;
         self.windows_seeded = false;
         self.active_audio_secs = 0.0;
+        self.beat_times.clear();
         self.mid_high_history.clear();
+        self.centroid_history.clear();
         self.rms_history.clear();
         self.last_track_sig = track_sig.to_string();
         self.track_started_at = now;
@@ -657,9 +694,11 @@ impl SongPhaseDirector {
             .unwrap_or(1.0 / 60.0);
         self.last_ingest_at = Some(now);
 
-        // Bass (20–120 Hz): weighted sub-bass (20–60 Hz) + lower bass (60–150 Hz)
-        let inst_bass = (frame.bands[0] * 0.58 + frame.bands[1] * 0.42).clamp(0.0, 1.0);
+        // Sub-bass (20–60 Hz) & combined sub-bass + bass (20–150 Hz)
+        let inst_sub_bass = frame.bands[0].clamp(0.0, 1.0);
+        let inst_bass = (frame.bands[0] * 0.56 + frame.bands[1] * 0.44).clamp(0.0, 1.0);
         let inst_rms = frame.rms.clamp(0.0, 1.0);
+        let inst_centroid = frame.spectral_centroid_hz.clamp(0.0, 16_000.0);
 
         // Mid/High (200 Hz–8 kHz) energy + positive frame-to-frame spectral flux
         let (inst_mid_high, inst_flux) = if frame.spectrum.len() > MID_HIGH_BIN_END {
@@ -685,46 +724,99 @@ impl SongPhaseDirector {
             (mh, flux)
         };
 
+        // Record beat/onset timestamps (min 140ms spacing to support double-time / snare roll builds)
         let is_active_audio = !frame.is_silent && frame.raw_rms >= 0.0045;
+        if is_active_audio && frame.beat {
+            let can_record = self
+                .beat_times
+                .back()
+                .map(|last| now.duration_since(*last) >= Duration::from_millis(140))
+                .unwrap_or(true);
+            if can_record {
+                self.beat_times.push_back(now);
+            }
+        }
+        let max_beat_age = Duration::from_secs_f32(BEAT_DENSITY_LONG_SECS);
+        while let Some(&front) = self.beat_times.front() {
+            if now.duration_since(front) > max_beat_age {
+                self.beat_times.pop_front();
+            } else {
+                break;
+            }
+        }
+
         if is_active_audio {
             self.active_audio_secs = (self.active_audio_secs + dt).min(3600.0);
         }
 
-        // Seed both windows cleanly on first active audio frame after reset so track start
-        // doesn't produce an artificial 10x ratio spike against a zero long-term baseline.
+        // Seed all windows cleanly on first active audio frame after track reset
         if !self.windows_seeded {
             if is_active_audio {
                 self.short_rms = inst_rms;
+                self.short_sub_bass = inst_sub_bass;
                 self.short_bass = inst_bass;
                 self.short_mid_high = inst_mid_high;
                 self.short_flux = inst_flux;
+                self.short_centroid = inst_centroid;
+                self.mid_bass = inst_bass;
+                self.mid_sub_bass = inst_sub_bass;
                 self.long_rms = inst_rms;
+                self.long_sub_bass = inst_sub_bass;
                 self.long_bass = inst_bass;
                 self.long_mid_high = inst_mid_high;
                 self.long_flux = inst_flux.max(0.003);
+                self.long_centroid = inst_centroid.max(200.0);
                 self.windows_seeded = true;
             }
             return;
         }
 
         let short_alpha = (1.0 - (-dt / SHORT_WINDOW_TAU).exp()).clamp(0.005, 0.45);
-        // Smooth warm-up of the long context window over the first ~12.5 seconds of active audio
-        let effective_long_tau = self.active_audio_secs.clamp(1.2, LONG_WINDOW_TAU);
+        let mid_tau = self.active_audio_secs.clamp(1.0, PRE_DROP_WINDOW_TAU);
+        let mid_alpha = (1.0 - (-dt / mid_tau).exp()).clamp(0.002, 0.25);
+        let effective_long_tau = self.active_audio_secs.clamp(1.5, LONG_WINDOW_TAU);
         let long_alpha = (1.0 - (-dt / effective_long_tau).exp()).clamp(0.0005, 0.20);
 
         self.short_rms += (inst_rms - self.short_rms) * short_alpha;
+        self.short_sub_bass += (inst_sub_bass - self.short_sub_bass) * short_alpha;
         self.short_bass += (inst_bass - self.short_bass) * short_alpha;
         self.short_mid_high += (inst_mid_high - self.short_mid_high) * short_alpha;
         self.short_flux += (inst_flux - self.short_flux) * short_alpha;
+        self.short_centroid += (inst_centroid - self.short_centroid) * short_alpha;
 
-        // Only adapt the long-term song context when audio is actually playing (avoid decaying
-        // long_rms to 0 during pauses or brief silences).
         if is_active_audio {
+            self.mid_bass += (inst_bass - self.mid_bass) * mid_alpha;
+            self.mid_sub_bass += (inst_sub_bass - self.mid_sub_bass) * mid_alpha;
+
             self.long_rms += (inst_rms - self.long_rms) * long_alpha;
+            self.long_sub_bass += (inst_sub_bass - self.long_sub_bass) * long_alpha;
             self.long_bass += (inst_bass - self.long_bass) * long_alpha;
             self.long_mid_high += (inst_mid_high - self.long_mid_high) * long_alpha;
             self.long_flux += (inst_flux - self.long_flux) * long_alpha;
+            self.long_centroid += (inst_centroid - self.long_centroid) * long_alpha;
         }
+    }
+
+    /// Computes recent (`2.5 s`) and baseline (`6.5 s`) beat/onset density in beats per second.
+    fn beat_densities(&mut self, now: Instant) -> (f32, f32) {
+        let long_win = Duration::from_secs_f32(BEAT_DENSITY_LONG_SECS);
+        while let Some(&front) = self.beat_times.front() {
+            if now.duration_since(front) > long_win {
+                self.beat_times.pop_front();
+            } else {
+                break;
+            }
+        }
+        let short_win = Duration::from_secs_f32(BEAT_DENSITY_SHORT_SECS);
+        let recent_count = self
+            .beat_times
+            .iter()
+            .filter(|&&ts| now.duration_since(ts) <= short_win)
+            .count();
+        let short_density = recent_count as f32 / BEAT_DENSITY_SHORT_SECS;
+        let long_span = self.active_audio_secs.clamp(BEAT_DENSITY_SHORT_SECS, BEAT_DENSITY_LONG_SECS);
+        let long_density = self.beat_times.len() as f32 / long_span;
+        (short_density, long_density)
     }
 
     /// Computes ordinary least-squares linear slope (units per second) over a rolling history.
@@ -767,8 +859,17 @@ impl SongPhaseDirector {
         }
     }
 
-    /// Evaluates current `SongPhase` every 250ms using dual-window ratios, SMTC timeline anchor,
-    /// 4.5s cooldown (with immediate `Drop` interrupt > 1.40x bass), and `Breakdown` deadband.
+    fn format_track_pos(timeline: Option<(f64, f64, f64)>) -> String {
+        match timeline {
+            Some((pos, dur, progress)) => {
+                format!("{pos:.1}s/{dur:.1}s({:.0}%)", progress * 100.0)
+            }
+            None => "n/a".to_string(),
+        }
+    }
+
+    /// Evaluates current `SongPhase` every 250ms using calibrated multi-window ratios,
+    /// sub-bass/bass impact + beat density, SMTC timeline anchor, and `info!` transition logging.
     #[allow(clippy::too_many_arguments)]
     fn evaluate(
         &mut self,
@@ -796,86 +897,147 @@ impl SongPhaseDirector {
             Some((pos, _dur, progress)) => (progress < 0.15 || pos < 20.0, progress > 0.85),
             None => {
                 let track_age = now.duration_since(self.track_started_at).as_secs_f64();
-                let is_quiet_tail =
-                    latest_audio.is_silent || (self.active_audio_secs > 25.0 && self.short_rms < self.long_rms * 0.65);
+                let is_quiet_tail = latest_audio.is_silent
+                    || (self.active_audio_secs > 25.0 && self.short_rms < self.long_rms * 0.65);
                 (track_age < 20.0, is_quiet_tail)
             }
         };
 
-        // Reset both analysis windows and state machine cleanly whenever Spotify switches tracks
-        if !track_sig.is_empty() && track_sig != self.last_track_sig {
+        // Reset all windows, histories & phase state immediately when Spotify changes track
+        if !track_sig.is_empty() && track_sig != "|" && track_sig != self.last_track_sig {
             self.reset_for_new_track(track_sig, now, allow_intro);
+            let changed = self.current_phase != prev_phase;
+            if changed {
+                info!(
+                    "phase={:?} -> {:?} | short_e={:.3} long_e={:.3} bass_ratio=1.00 beat_density=0.00 track_pos={} (track reset)",
+                    prev_phase,
+                    self.current_phase,
+                    self.short_rms,
+                    self.long_rms,
+                    Self::format_track_pos(timeline),
+                );
+            }
             let intensity = if self.current_phase == SongPhase::Intro {
                 0.35
             } else {
                 0.55
             };
-            return (self.current_phase, intensity, self.current_phase != prev_phase);
+            return (self.current_phase, intensity, changed);
         }
 
-        // Update 2.6 s rolling histories for slope computation
+        // Update 2.8 s rolling histories for linear slope computation
         let slope_window = Duration::from_secs_f32(SLOPE_WINDOW_SECS);
-        self.mid_high_history.push_back((now, self.short_mid_high));
-        while let Some(&(ts, _)) = self.mid_high_history.front() {
-            if now.duration_since(ts) > slope_window {
-                self.mid_high_history.pop_front();
-            } else {
-                break;
+        let push_history = |hist: &mut VecDeque<(Instant, f32)>, val: f32| {
+            hist.push_back((now, val));
+            while let Some(&(ts, _)) = hist.front() {
+                if now.duration_since(ts) > slope_window {
+                    hist.pop_front();
+                } else {
+                    break;
+                }
             }
-        }
-        self.rms_history.push_back((now, self.short_rms));
-        while let Some(&(ts, _)) = self.rms_history.front() {
-            if now.duration_since(ts) > slope_window {
-                self.rms_history.pop_front();
-            } else {
-                break;
-            }
-        }
+        };
+        push_history(&mut self.mid_high_history, self.short_mid_high);
+        push_history(&mut self.centroid_history, self.short_centroid);
+        push_history(&mut self.rms_history, self.short_rms);
 
         let mid_high_slope = Self::compute_slope(&self.mid_high_history);
+        let centroid_slope = Self::compute_slope(&self.centroid_history);
         let rms_slope = Self::compute_slope(&self.rms_history);
+        let (beat_density, long_beat_density) = self.beat_densities(now);
 
         let is_paused = has_session && !is_playing && latest_audio.raw_rms < 0.014;
         let is_silent = latest_audio.is_silent || latest_audio.raw_rms < 0.0045;
 
         let base_rms = self.long_rms.max(0.04);
         let base_bass = self.long_bass.max(0.025);
+        let base_sub = self.long_sub_bass.max(0.02);
+        let base_mid_bass = self.mid_bass.max(0.025);
         let base_flux = self.long_flux.max(0.003);
+        let base_centroid = self.long_centroid.max(250.0);
 
         let rms_ratio = self.short_rms / base_rms;
         let bass_ratio = self.short_bass / base_bass;
+        let sub_bass_ratio = self.short_sub_bass / base_sub;
+        // Sub-bass/bass surge relative to the preceding ~3.0 s window (catches compressed Drops!)
+        let bass_jump_3s = self.short_bass / base_mid_bass;
         let flux_above_avg = self.short_flux > base_flux * 1.04;
+        let brightness_ratio = self.short_centroid / base_centroid;
+
+        // Rhythmic tightening: snare rolls / double-time beats accelerating above recent baseline
+        let rhythmic_tightening =
+            beat_density >= 1.2 && beat_density > long_beat_density * 1.18;
+
+        // 1. DROP: sub-bass/bass (20–150 Hz) surge + beat/onset density vs preceding ~2–4 s
+        //    Works both for dynamic music AND loudness-war compressed tracks where RMS barely moves!
+        let strong_bass_impact = self.short_bass > 0.16
+            && (bass_ratio > 1.28 || (bass_jump_3s > 1.24 && sub_bass_ratio > 1.22));
+        let drop_from_compressed_or_dynamic = strong_bass_impact
+            && (rms_ratio > 1.03 || beat_density >= 1.2 || bass_jump_3s > 1.28);
+        let drop_after_tension = matches!(self.current_phase, SongPhase::BuildUp | SongPhase::Breakdown)
+            && self.short_bass > 0.16
+            && (bass_ratio > 1.22 || bass_jump_3s > 1.30)
+            && (beat_density >= 1.0 || sub_bass_ratio > 1.25);
 
         let is_drop_condition = !is_silent
             && !is_paused
             && self.windows_seeded
             && self.short_rms > 0.08
-            && bass_ratio > 1.30
-            && rms_ratio > 1.05;
+            && (drop_from_compressed_or_dynamic || drop_after_tension);
+
+        // 2. BUILD UP: gradual energy / spectral brightness rise + rhythmic tightening or elevated flux,
+        //    while bass hasn't exploded yet (<= 1.15x).
+        let rising_brightness_or_energy = mid_high_slope > 0.006
+            || centroid_slope > 35.0
+            || (rms_slope > 0.008 && brightness_ratio > 1.05);
+        let buildup_tension = flux_above_avg
+            || rhythmic_tightening
+            || (self.short_mid_high > self.long_mid_high * 1.08 && brightness_ratio > 1.06);
 
         let is_buildup_condition = !is_silent
             && !is_paused
             && self.windows_seeded
             && self.short_rms > 0.06
-            && mid_high_slope > 0.008
             && bass_ratio <= 1.15
-            && flux_above_avg;
+            && rising_brightness_or_energy
+            && buildup_tension;
 
+        // 3. OUTRO: strictly anchored to track end (progress > 85%) with falling or subdued energy
         let is_outro_condition = allow_outro
             && (is_silent
                 || is_paused
                 || rms_slope < -0.004
-                || self.short_rms < self.long_rms);
+                || self.short_rms < self.long_rms * 0.96
+                || bass_ratio < 0.72);
 
-        // Breakdown deadband prevents Verse <-> Breakdown flicker:
-        // Enter at < 0.65x long_rms, exit only once > 0.80x long_rms.
-        let is_breakdown_condition = if allow_intro || allow_outro {
+        // 4. BREAKDOWN: distinct bass/sub-bass dropout (even during loud vocal/synth passages!)
+        //    OR overall energy dip, with deadband to prevent Breakdown <-> Verse flicker,
+        //    and NEVER falling back into Intro.
+        let has_bass_context = self.long_bass > 0.10;
+        let is_breakdown_condition = if allow_outro || (allow_intro && !self.left_intro) {
             false
         } else if self.current_phase == SongPhase::Breakdown {
-            is_silent || is_paused || rms_ratio <= 0.80
+            let rms_still_low = rms_ratio <= 0.80;
+            let bass_still_out = has_bass_context && bass_ratio <= 0.76;
+            is_silent || is_paused || rms_still_low || bass_still_out
         } else {
-            self.windows_seeded && self.long_rms > 0.08 && (is_silent || is_paused || rms_ratio < 0.65)
+            let rms_dip = self.long_rms > 0.08 && rms_ratio < 0.68;
+            let bass_dropout = has_bass_context && bass_ratio < 0.58;
+            self.windows_seeded && (is_silent || is_paused || rms_dip || bass_dropout)
         };
+
+        // Allow natural progression Intro -> Verse once full groove establishes before 20 s
+        let phase_age = now.duration_since(self.phase_entered_at).as_secs_f32();
+        let groove_established = self.windows_seeded
+            && phase_age >= MIN_PHASE_DWELL_SECS
+            && self.short_bass >= 0.20
+            && (beat_density >= 1.1 || (rms_ratio >= 0.94 && self.short_rms >= 0.28));
+
+        let stay_in_intro = allow_intro
+            && !self.left_intro
+            && !groove_established
+            && !is_silent
+            && !is_paused;
 
         // Determine target phase candidate strictly respecting SMTC anchor rules
         let candidate = if is_outro_condition {
@@ -884,7 +1046,7 @@ impl SongPhaseDirector {
             SongPhase::Drop
         } else if is_buildup_condition {
             SongPhase::BuildUp
-        } else if allow_intro && !self.left_intro && !is_silent && !is_paused {
+        } else if stay_in_intro {
             SongPhase::Intro
         } else if is_breakdown_condition {
             SongPhase::Breakdown
@@ -892,13 +1054,12 @@ impl SongPhaseDirector {
             SongPhase::Verse
         };
 
-        let phase_age = now.duration_since(self.phase_entered_at).as_secs_f32();
-
-        // Single cooldown-bypass exception: explosive Drop after BuildUp or Breakdown (> 1.40x bass)
+        // Single cooldown-bypass exception: explosive Drop after BuildUp or Breakdown
+        // Works on compressed tracks via either long-term bass_ratio > 1.35 or 3s bass_jump > 1.38
         let immediate_drop_interrupt = candidate == SongPhase::Drop
             && matches!(self.current_phase, SongPhase::BuildUp | SongPhase::Breakdown)
-            && bass_ratio > 1.40
-            && rms_ratio > 1.05;
+            && self.short_bass > 0.16
+            && (bass_ratio > 1.35 || bass_jump_3s > 1.38);
 
         // Also allow immediate exit if SMTC seeked out of an anchored-only Intro/Outro zone
         let anchored_zone_invalid = (self.current_phase == SongPhase::Intro && !allow_intro)
@@ -937,13 +1098,30 @@ impl SongPhaseDirector {
                 self.pending_ticks = 0;
             }
         } else {
-            // Within 4.5s cooldown window -> hold current stable phase
+            // Within 4.5 s cooldown window -> hold current stable phase
             self.pending_phase = None;
             self.pending_ticks = 0;
         }
 
+        let phase_changed = self.current_phase != prev_phase;
+        if phase_changed {
+            info!(
+                "phase={:?} -> {:?} | short_e={:.3} long_e={:.3} bass_ratio={:.2} beat_density={:.2} track_pos={}",
+                prev_phase,
+                self.current_phase,
+                self.short_rms,
+                self.long_rms,
+                bass_ratio,
+                beat_density,
+                Self::format_track_pos(timeline),
+            );
+        }
+
         let intensity = match self.current_phase {
-            SongPhase::Drop => (0.85 + (bass_ratio - 1.30).clamp(0.0, 0.6) * 0.25).clamp(0.85, 1.0),
+            SongPhase::Drop => {
+                (0.85 + (bass_ratio.max(bass_jump_3s) - 1.25).clamp(0.0, 0.6) * 0.25)
+                    .clamp(0.85, 1.0)
+            }
             SongPhase::BuildUp => (0.58 + (mid_high_slope * 8.0).clamp(0.0, 0.35)).clamp(0.55, 0.95),
             SongPhase::Verse => (0.45 + self.short_rms * 0.45).clamp(0.40, 0.85),
             SongPhase::Breakdown => 0.30,
@@ -951,7 +1129,7 @@ impl SongPhaseDirector {
             SongPhase::Outro => 0.15,
         };
 
-        (self.current_phase, intensity, self.current_phase != prev_phase)
+        (self.current_phase, intensity, phase_changed)
     }
 }
 
@@ -1220,6 +1398,15 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
         let mut pending_recco_task: Option<tokio::task::JoinHandle<()>> = None;
         let mut director_tick_counter: u8 = 0;
 
+        // Predictive `.luma` TrackProfile playback & retrospective LearningRecorder state
+        let mut active_profile: Option<TrackProfile> = None;
+        let mut learning_recorder: Option<LearningRecorder> = None;
+        let mut profile_initialized_for_track = false;
+        let mut last_predicted_phase: Option<SongPhase> = None;
+        let mut last_profile_mode = String::from("live");
+        let mut last_smtc_pos_ms: Option<u64> = None;
+        let mut last_smtc_pos_at: Instant = Instant::now();
+
         loop {
             tokio::select! {
                 recv = rx.recv() => {
@@ -1245,6 +1432,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                     let (
                         track_title,
                         track_artist,
+                        track_app_id,
                         track_sig,
                         is_playing,
                         has_session,
@@ -1256,6 +1444,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         (
                             m.title.clone(),
                             m.artist.clone(),
+                            m.app_id.clone(),
                             format!("{}|{}", m.title, m.artist),
                             m.is_playing,
                             m.has_session,
@@ -1266,13 +1455,32 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                     };
 
                     // On SMTC track change:
-                    // 1) Cancel any pending debounced ReccoBeats HTTP lookup from a previous quick skip
-                    // 2) Reset sliding feature buffer, mood history & hysteresis
-                    // 3) Serve cache hits instantaneously (0 ms); otherwise debounce 1.5 s before HTTP lookup
+                    // 1) Finalize & persist any eligible completed LearningRecorder from the previous song
+                    // 2) Cancel any pending debounced ReccoBeats HTTP lookup from a previous quick skip
+                    // 3) Reset sliding feature buffer, mood history, hysteresis & profile playback state
+                    // 4) Serve ReccoBeats cache hits instantaneously (0 ms); otherwise debounce 1.5 s
                     let track_changed = !track_sig.is_empty()
                         && track_sig != "|"
                         && track_sig != last_mood_track_sig;
                     if track_changed {
+                        if let Some(rec) = learning_recorder.take() {
+                            if let Some(learned) = rec.finalize() {
+                                let seg_count = learned.segments.len();
+                                let t_artist = learned.track.artist.clone();
+                                let t_title = learned.track.title.clone();
+                                match state.profile_store.upsert(learned) {
+                                    Ok(key) => info!(
+                                        "Saved learned .luma track profile '{t_artist} - {t_title}' ({seg_count} segments, key={key})"
+                                    ),
+                                    Err(err) => warn!("Failed saving learned .luma profile: {err}"),
+                                }
+                            }
+                        }
+                        active_profile = None;
+                        profile_initialized_for_track = false;
+                        last_predicted_phase = None;
+                        last_smtc_pos_ms = None;
+
                         if let Some(prev_task) = pending_recco_task.take() {
                             prev_task.abort();
                         }
@@ -1389,8 +1597,111 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         }
                     }
 
-                    // Dual-window SongPhase evaluation anchored to SMTC timeline
-                    let (song_phase, phase_intensity, phase_changed) = director.evaluate(
+                    // Initialize `.luma` profile lookup or LearningRecorder once SMTC reports track duration
+                    // (strictly gated by SMTC source whitelist; disallowed sources stay in pure LIVE mode).
+                    let duration_ms = duration_secs
+                        .filter(|&d| d > 1.0)
+                        .map(|d| (d * 1000.0).round() as u64)
+                        .unwrap_or(0);
+                    let (source_allowed, auto_learn_enabled) = {
+                        let ps = &state.config.read().profile_settings;
+                        (
+                            track_profile::is_smtc_source_allowed(&track_app_id, ps),
+                            ps.auto_learn_enabled,
+                        )
+                    };
+
+                    if !auto_learn_enabled && learning_recorder.is_some() {
+                        // User disabled opt-in learning -> immediately discard active recorder
+                        learning_recorder = None;
+                    }
+
+                    if !source_allowed {
+                        // Source disabled in whitelist -> never load or record `.luma` profiles
+                        if active_profile.is_some() || learning_recorder.is_some() {
+                            active_profile = None;
+                            learning_recorder = None;
+                            last_predicted_phase = None;
+                        }
+                    } else if !profile_initialized_for_track
+                        && !track_title.trim().is_empty()
+                        && !track_artist.trim().is_empty()
+                        && duration_ms > 0
+                    {
+                        profile_initialized_for_track = true;
+                        if let Some(found) = state.profile_store.find_matching(
+                            &track_artist,
+                            &track_title,
+                            duration_ms,
+                        ) {
+                            info!(
+                                "Predictive .luma profile active for '{} - {}' ({} segments)",
+                                found.track.artist,
+                                found.track.title,
+                                found.segments.len()
+                            );
+                            active_profile = Some(found);
+                        } else if auto_learn_enabled {
+                            let hint = track_profile::canonicalize_smtc_source(&track_app_id)
+                                .map(str::to_string);
+                            let rec = LearningRecorder::start(
+                                track_artist.clone(),
+                                track_title.clone(),
+                                duration_ms,
+                                hint,
+                            );
+                            if rec.is_active() {
+                                debug!(
+                                    "Started silent .luma learning for '{} - {}' ({} ms)",
+                                    track_artist, track_title, duration_ms
+                                );
+                                learning_recorder = Some(rec);
+                            }
+                        }
+                    } else if profile_initialized_for_track
+                        && auto_learn_enabled
+                        && active_profile.is_none()
+                        && learning_recorder.is_none()
+                        && !track_title.trim().is_empty()
+                        && !track_artist.trim().is_empty()
+                        && duration_ms > 0
+                    {
+                        // User enabled auto-learn while a track is playing -> start learning cleanly if near start
+                        let pos_ms_now = position_secs.map(|p| (p.max(0.0) * 1000.0) as u64).unwrap_or(0);
+                        if pos_ms_now < 15_000 {
+                            let hint = track_profile::canonicalize_smtc_source(&track_app_id)
+                                .map(str::to_string);
+                            let rec = LearningRecorder::start(
+                                track_artist.clone(),
+                                track_title.clone(),
+                                duration_ms,
+                                hint,
+                            );
+                            if rec.is_active() {
+                                learning_recorder = Some(rec);
+                            }
+                        }
+                    }
+
+                    // Smooth sub-250ms local position interpolation between SMTC timeline updates
+                    let interp_pos_ms: Option<u64> = position_secs.map(|p| {
+                        let raw_ms = (p.max(0.0) * 1000.0).round() as u64;
+                        match last_smtc_pos_ms {
+                            Some(prev) if prev == raw_ms && is_playing => {
+                                let extra = now.duration_since(last_smtc_pos_at).as_millis() as u64;
+                                let est = raw_ms.saturating_add(extra.min(900));
+                                if duration_ms > 0 { est.min(duration_ms) } else { est }
+                            }
+                            _ => {
+                                last_smtc_pos_ms = Some(raw_ms);
+                                last_smtc_pos_at = now;
+                                if duration_ms > 0 { raw_ms.min(duration_ms) } else { raw_ms }
+                            }
+                        }
+                    });
+
+                    // Real-time SongPhase evaluation (always runs to keep live metrics & fallback hot)
+                    let (live_song_phase, live_phase_intensity, live_phase_changed) = director.evaluate(
                         &latest_audio,
                         &track_sig,
                         is_playing,
@@ -1399,6 +1710,81 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         duration_secs,
                         now,
                     );
+
+                    // Predictive `.luma` playback with ~400 ms Drop look-ahead OR 4 Hz silent learning
+                    let (song_phase, phase_intensity, phase_changed) =
+                        if let (Some(prof), Some(pos_ms)) = (&active_profile, interp_pos_ms) {
+                            if let Some((pred_phase, pred_intensity)) =
+                                track_profile::lookup_phase_with_lookahead(prof, pos_ms)
+                            {
+                                let changed = last_predicted_phase != Some(pred_phase);
+                                if changed {
+                                    if let Some(prev_p) = last_predicted_phase {
+                                        info!(
+                                            "phase={:?} -> {:?} [PROFILE look-ahead] | pos={:.1}s/{:.1}s",
+                                            prev_p,
+                                            pred_phase,
+                                            pos_ms as f64 / 1000.0,
+                                            prof.track.duration_ms as f64 / 1000.0
+                                        );
+                                    }
+                                    last_predicted_phase = Some(pred_phase);
+                                }
+                                (pred_phase, pred_intensity, changed)
+                            } else {
+                                (live_song_phase, live_phase_intensity, live_phase_changed)
+                            }
+                        } else {
+                            if let (Some(rec), Some(pos_ms)) = (&mut learning_recorder, interp_pos_ms)
+                            {
+                                if is_playing && !latest_audio.is_silent {
+                                    let (bd, _) = director.beat_densities(now);
+                                    rec.record_sample(LearningSample {
+                                        pos_ms,
+                                        rms: director.short_rms,
+                                        sub_bass: director.short_sub_bass,
+                                        bass: director.short_bass,
+                                        beat_density: bd,
+                                        mid_high: director.short_mid_high,
+                                        centroid: director.short_centroid,
+                                    });
+                                }
+                                // Finalize immediately if track reaches final 2 seconds cleanly
+                                if duration_ms > 0 && pos_ms + 1800 >= duration_ms {
+                                    if let Some(finished_rec) = learning_recorder.take() {
+                                        if let Some(learned) = finished_rec.finalize() {
+                                            let seg_count = learned.segments.len();
+                                            let t_artist = learned.track.artist.clone();
+                                            let t_title = learned.track.title.clone();
+                                            match state.profile_store.upsert(learned.clone()) {
+                                                Ok(key) => {
+                                                    info!(
+                                                        "Saved learned .luma track profile at track end '{t_artist} - {t_title}' ({seg_count} segments, key={key})"
+                                                    );
+                                                    active_profile = Some(learned);
+                                                }
+                                                Err(err) => {
+                                                    warn!("Failed saving learned .luma profile: {err}");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            (live_song_phase, live_phase_intensity, live_phase_changed)
+                        };
+
+                    let profile_mode = if active_profile.is_some() {
+                        "profile"
+                    } else if learning_recorder.as_ref().is_some_and(|r| r.is_active()) {
+                        "learning"
+                    } else {
+                        "live"
+                    };
+                    let profile_mode_changed = profile_mode != last_profile_mode;
+                    if profile_mode_changed {
+                        last_profile_mode = profile_mode.to_string();
+                    }
 
                     director_tick_counter = director_tick_counter.wrapping_add(1);
                     let run_full_mood = director_tick_counter % MOOD_CLASSIFY_EVERY_TICKS == 0;
@@ -1493,18 +1879,20 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                             transition_speed,
                             effect_style: effect_style.to_string(),
                             engine_source,
+                            profile_mode: profile_mode.to_string(),
                             is_override: mood_override.is_some(),
                         };
 
                         *state.mood.write() = next_mood.clone();
                         let _ = app_handle.emit("lumaflow://mood-update", &next_mood);
-                    } else if phase_changed {
+                    } else if phase_changed || profile_mode_changed {
                         let current = state.mood.read().clone();
                         let directed_effect = direct_effect_for(song_phase, current.mood);
                         let updated = MoodState {
                             song_phase,
                             phase_intensity,
                             directed_effect,
+                            profile_mode: profile_mode.to_string(),
                             ..current
                         };
                         *state.mood.write() = updated.clone();
@@ -1880,5 +2268,268 @@ mod tests {
         let (m3, switched3) = stab.update(MoodKind::Euphoric);
         assert_eq!(m3, MoodKind::Euphoric);
         assert!(switched3);
+    }
+
+    fn make_detailed_frame(
+        rms: f32,
+        sub_bass: f32,
+        bass: f32,
+        mid_high: f32,
+        centroid_hz: f32,
+        beat: bool,
+    ) -> AudioTelemetry {
+        let mut spectrum = vec![0.1; 64];
+        for b in MID_HIGH_BIN_START..=MID_HIGH_BIN_END {
+            spectrum[b] = mid_high.clamp(0.0, 1.0);
+        }
+        AudioTelemetry {
+            bands: [sub_bass, bass, mid_high, mid_high],
+            spectrum,
+            rms,
+            raw_rms: rms * 0.25,
+            peak: rms,
+            beat,
+            beat_intensity: if beat { 0.8 } else { 0.0 },
+            is_silent: rms < 0.01,
+            spectral_centroid_hz: centroid_hz,
+            sample_rate: 48_000,
+            device_name: "Test".to_string(),
+            capture_mode: "system".to_string(),
+            status_note: None,
+            active: true,
+        }
+    }
+
+    fn simulate_segment(
+        d: &mut SongPhaseDirector,
+        track_sig: &str,
+        duration_secs: f64,
+        t_start: Instant,
+        pos_start: f64,
+        secs: usize,
+        mut frame_fn: impl FnMut(f32, bool) -> AudioTelemetry,
+        beat_every_ticks: usize,
+    ) -> Vec<SongPhase> {
+        // Simulate 20 Hz ingest (50 ms step) + 4 Hz evaluate (250 ms tick)
+        let mut phases = Vec::new();
+        let total_steps = secs * 20;
+        for step in 0..total_steps {
+            let elapsed_s = step as f32 * 0.05;
+            let now = t_start + Duration::from_millis((step as u64) * 50);
+            let beat = beat_every_ticks > 0 && (step % beat_every_ticks == 0);
+            let frame = frame_fn(elapsed_s, beat);
+            d.ingest(&frame, now);
+            if step % 5 == 0 {
+                let pos = pos_start + elapsed_s as f64;
+                let (ph, _, _) =
+                    d.evaluate(&frame, track_sig, true, true, Some(pos), Some(duration_secs), now);
+                phases.push(ph);
+            }
+        }
+        phases
+    }
+
+    #[test]
+    fn realistic_full_song_lifecycle_intro_to_outro() {
+        let mut d = SongPhaseDirector::new();
+        let t0 = Instant::now();
+        let dur = 200.0;
+        let sig = "Full Lifecycle|Luma Artist";
+
+        // 1. INTRO (0..10s): gentle pads, low bass, sparse beats
+        let intro_phases = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t0,
+            0.0,
+            10,
+            |_, beat| make_detailed_frame(0.24, 0.12, 0.14, 0.22, 900.0, beat),
+            0,
+        );
+        assert_eq!(*intro_phases.first().unwrap(), SongPhase::Intro);
+        assert_eq!(d.current_phase, SongPhase::Intro);
+
+        // 2. VERSE (10..32s): steady mid groove & bass at ~120 BPM (beat every 10 steps = 500ms)
+        let t_verse = t0 + Duration::from_secs(10);
+        let _ = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_verse,
+            10.0,
+            22,
+            |_, beat| make_detailed_frame(0.42, 0.34, 0.36, 0.36, 1300.0, beat),
+            10,
+        );
+        assert_eq!(d.current_phase, SongPhase::Verse);
+
+        // 3. BUILD UP (32..42s): rising spectral brightness & mid-high + tightening snare roll (4 beats/sec), bass held low
+        let t_build = t0 + Duration::from_secs(32);
+        let _ = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_build,
+            32.0,
+            10,
+            |s, beat| {
+                let ramp = (s / 10.0).clamp(0.0, 1.0);
+                // Oscillating ripple adds positive spectral flux like a riser/snare roll
+                let ripple = if beat { 0.06 } else { 0.0 };
+                make_detailed_frame(
+                    0.44 + ramp * 0.12,
+                    0.22,
+                    0.26,
+                    0.34 + ramp * 0.34 + ripple,
+                    1400.0 + ramp * 2200.0,
+                    beat,
+                )
+            },
+            5, // tightening rhythm (4 beats/sec)
+        );
+        assert_eq!(d.current_phase, SongPhase::BuildUp);
+
+        // 4. DROP (42..50s): explosive sub-bass/bass slam + heavy 120 BPM kicks (interrupts immediately!)
+        let t_drop = t0 + Duration::from_secs(42);
+        let drop_phases = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_drop,
+            42.0,
+            8,
+            |_, beat| make_detailed_frame(0.68, 0.80, 0.76, 0.56, 1800.0, beat),
+            10,
+        );
+        assert!(drop_phases.contains(&SongPhase::Drop));
+        assert_eq!(d.current_phase, SongPhase::Drop);
+
+        // 5. BREAKDOWN (50..62s): kick/bass drops out while vocals/synths stay present (never falls back to Intro)
+        let t_bd = t0 + Duration::from_secs(50);
+        let bd_phases = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_bd,
+            50.0,
+            12,
+            |_, _| make_detailed_frame(0.30, 0.08, 0.12, 0.44, 1500.0, false),
+            0,
+        );
+        assert!(!bd_phases.contains(&SongPhase::Intro));
+        assert_eq!(d.current_phase, SongPhase::Breakdown);
+
+        // 6. OUTRO (176..190s, > 85% progress): energy fades gently
+        let t_outro = t0 + Duration::from_secs(62);
+        let _ = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_outro,
+            176.0,
+            14,
+            |s, _| {
+                let fade = (1.0 - s / 14.0).clamp(0.08, 1.0);
+                make_detailed_frame(0.32 * fade, 0.15 * fade, 0.15 * fade, 0.25 * fade, 900.0, false)
+            },
+            0,
+        );
+        assert_eq!(d.current_phase, SongPhase::Outro);
+    }
+
+    #[test]
+    fn compressed_music_detects_vocal_breakdown_and_bass_drop_with_flat_rms() {
+        let mut d = SongPhaseDirector::new();
+        let t0 = Instant::now();
+        let dur = 210.0;
+        let sig = "Loudness War Anthem|EDM Producer";
+
+        // Establish steady compressed Verse mid-track (pos = 40..56s, flat RMS ~0.60, strong bass ~0.50)
+        let _ = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t0,
+            40.0,
+            16,
+            |_, beat| make_detailed_frame(0.60, 0.50, 0.50, 0.48, 1600.0, beat),
+            10,
+        );
+        assert_eq!(d.current_phase, SongPhase::Verse);
+
+        // Loud vocal/synth Breakdown (pos = 56..68s):
+        // Master limiter keeps overall RMS almost unchanged (~0.56 vs 0.60!),
+        // ONLY sub-bass/bass drops out (0.12 vs 0.50)! Must detect Breakdown and NEVER fall into Intro.
+        let t_bd = t0 + Duration::from_secs(16);
+        let bd_phases = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_bd,
+            56.0,
+            12,
+            |_, _| make_detailed_frame(0.56, 0.10, 0.14, 0.66, 2200.0, false),
+            0,
+        );
+        assert!(!bd_phases.contains(&SongPhase::Intro));
+        assert_eq!(d.current_phase, SongPhase::Breakdown);
+
+        // Compressed Drop (pos = 68..74s):
+        // Overall RMS barely moves (0.61 vs 0.58 -> rms_ratio ~1.05 or even 1.02!),
+        // but sub-bass/bass slams back to 0.80 with steady kicks -> must jump straight into Drop!
+        let t_drop = t0 + Duration::from_secs(28);
+        let drop_phases = simulate_segment(
+            &mut d,
+            sig,
+            dur,
+            t_drop,
+            68.0,
+            6,
+            |_, beat| make_detailed_frame(0.61, 0.82, 0.78, 0.52, 1750.0, beat),
+            10,
+        );
+        assert!(drop_phases.contains(&SongPhase::Drop));
+        assert_eq!(d.current_phase, SongPhase::Drop);
+    }
+
+    #[test]
+    fn track_change_resets_short_long_windows_and_phase_immediately() {
+        let mut d = SongPhaseDirector::new();
+        let t0 = Instant::now();
+        let _ = simulate_segment(
+            &mut d,
+            "Track One|Artist One",
+            200.0,
+            t0,
+            60.0,
+            8,
+            |_, beat| make_detailed_frame(0.70, 0.75, 0.72, 0.55, 1900.0, beat),
+            10,
+        );
+        assert!(d.windows_seeded);
+        assert!(d.long_rms > 0.4);
+        assert!(!d.beat_times.is_empty());
+
+        // Switch immediately to Track Two at pos = 0.0s -> all windows & phase reset cleanly
+        let t_next = t0 + Duration::from_secs(9);
+        let f_new = make_detailed_frame(0.20, 0.10, 0.10, 0.18, 800.0, false);
+        let (phase, _, changed) = d.evaluate(
+            &f_new,
+            "Track Two|Artist Two",
+            true,
+            true,
+            Some(0.0),
+            Some(195.0),
+            t_next,
+        );
+        assert_eq!(phase, SongPhase::Intro);
+        assert!(changed);
+        assert!(!d.windows_seeded);
+        assert_eq!(d.short_rms, 0.0);
+        assert_eq!(d.long_rms, 0.0);
+        assert_eq!(d.short_bass, 0.0);
+        assert_eq!(d.long_bass, 0.0);
+        assert!(d.beat_times.is_empty());
     }
 }

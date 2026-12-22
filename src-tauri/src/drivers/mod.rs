@@ -241,6 +241,21 @@ async fn run_wled_worker(
     let mut packets_sent = 0u64;
 
     loop {
+        // Strict startup / Idle guard: NEVER connect or transmit packets while sync is Idle/Off
+        if !state.is_sync_active() {
+            state.update_device_status(DeviceRuntimeStatus {
+                id: device_id.clone(),
+                connected: false,
+                status_text: "Idle / Off".to_string(),
+                last_error: None,
+                fps_actual: 0.0,
+                last_color: RgbColor::BLACK,
+                packets_sent,
+            });
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+
         let mut driver = match WledDdpDriver::connect(&ip, port).await {
             Ok(d) => {
                 info!("WLED DDP worker ready for {ip}:{port} ({led_count} LEDs @ {target_fps} FPS)");
@@ -267,7 +282,7 @@ async fn run_wled_worker(
         let mut fps_window_start = Instant::now();
         let mut frames_in_window = 0u32;
         let mut measured_fps = target_fps;
-        let mut was_sync_enabled = true;
+        let mut was_sync_enabled = false;
 
         loop {
             tick.tick().await;
@@ -280,9 +295,8 @@ async fn run_wled_worker(
             };
             let global = state.config.read().clone();
 
-            if !global.sync_enabled {
+            if !state.is_sync_active() {
                 if was_sync_enabled {
-                    was_sync_enabled = false;
                     let calm = state
                         .mood
                         .read()
@@ -296,14 +310,14 @@ async fn run_wled_worker(
                 }
                 state.update_device_status(DeviceRuntimeStatus {
                     id: device_id.clone(),
-                    connected: true,
-                    status_text: "Sync pozastaven".to_string(),
+                    connected: false,
+                    status_text: "Idle / Off".to_string(),
                     last_error: None,
                     fps_actual: 0.0,
                     last_color: RgbColor::BLACK,
                     packets_sent,
                 });
-                continue;
+                break;
             }
             was_sync_enabled = true;
 
@@ -378,6 +392,21 @@ async fn run_hue_worker(
     let channels = channel_count.clamp(1, 20) as usize;
 
     loop {
+        // Strict startup / Idle guard: NEVER open Hue DTLS Entertainment session while sync is Idle/Off
+        if !state.is_sync_active() {
+            state.update_device_status(DeviceRuntimeStatus {
+                id: device_id.clone(),
+                connected: false,
+                status_text: "Idle / Off".to_string(),
+                last_error: None,
+                fps_actual: 0.0,
+                last_color: RgbColor::BLACK,
+                packets_sent,
+            });
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+
         state.update_device_status(DeviceRuntimeStatus {
             id: device_id.clone(),
             connected: false,
@@ -424,7 +453,7 @@ async fn run_hue_worker(
         let mut fps_window_start = Instant::now();
         let mut frames_in_window = 0u32;
         let mut measured_fps = 50.0f32;
-        let mut was_sync_enabled = true;
+        let mut was_sync_enabled = false;
 
         loop {
             tick.tick().await;
@@ -438,9 +467,8 @@ async fn run_hue_worker(
             };
             let global = state.config.read().clone();
 
-            if !global.sync_enabled {
+            if !state.is_sync_active() {
                 if was_sync_enabled {
-                    was_sync_enabled = false;
                     let calm = state
                         .mood
                         .read()
@@ -452,16 +480,17 @@ async fn run_hue_worker(
                     let calm_channels = vec![calm; channels];
                     let _ = driver.send_channels(&calm_channels).await;
                 }
+                driver.stop().await;
                 state.update_device_status(DeviceRuntimeStatus {
                     id: device_id.clone(),
-                    connected: true,
-                    status_text: "Sync pozastaven".to_string(),
+                    connected: false,
+                    status_text: "Idle / Off".to_string(),
                     last_error: None,
                     fps_actual: 0.0,
                     last_color: RgbColor::BLACK,
                     packets_sent,
                 });
-                continue;
+                break;
             }
             was_sync_enabled = true;
 
@@ -534,6 +563,21 @@ async fn run_aqara_worker(
     let mut packets_sent = 0u64;
 
     loop {
+        // Strict startup / Idle guard: NEVER connect HA WebSocket or send Zigbee commands while sync is Idle/Off
+        if !state.is_sync_active() {
+            state.update_device_status(DeviceRuntimeStatus {
+                id: device_id.clone(),
+                connected: false,
+                status_text: "Idle / Off".to_string(),
+                last_error: None,
+                fps_actual: 0.0,
+                last_color: RgbColor::BLACK,
+                packets_sent,
+            });
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
+
         state.update_device_status(DeviceRuntimeStatus {
             id: device_id.clone(),
             connected: false,
@@ -590,17 +634,18 @@ async fn run_aqara_worker(
                 return;
             };
             let global = state.config.read().clone();
-            if !global.sync_enabled {
+            if !state.is_sync_active() {
+                driver.close().await;
                 state.update_device_status(DeviceRuntimeStatus {
                     id: device_id.clone(),
-                    connected: true,
-                    status_text: "Sync pozastaven".to_string(),
+                    connected: false,
+                    status_text: "Idle / Off".to_string(),
                     last_error: None,
                     fps_actual: 0.0,
                     last_color: RgbColor::BLACK,
                     packets_sent,
                 });
-                continue;
+                break;
             }
 
             let audio = state.latest_audio.read().clone();
@@ -670,7 +715,7 @@ async fn run_hyperx_worker(
             release_hyperx_device(&device_id);
             return;
         };
-        let sync_enabled = state.config.read().sync_enabled;
+        let sync_enabled = state.is_sync_active();
 
         // Safety guarantee: NEVER hold an open USB HID handle when sync or device is disabled!
         if !sync_enabled || !device.enabled {
@@ -679,7 +724,7 @@ async fn run_hyperx_worker(
                 id: device_id.clone(),
                 connected: false,
                 status_text: if !sync_enabled {
-                    "USB uvolněno (onboard)".to_string()
+                    "Idle / Off (onboard)".to_string()
                 } else {
                     "Pozastaveno (onboard)".to_string()
                 },
@@ -842,7 +887,7 @@ async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u
             release_trust_gxt160_device(&device_id);
             return;
         };
-        let sync_enabled = state.config.read().sync_enabled;
+        let sync_enabled = state.is_sync_active();
 
         // Safety guarantee: NEVER hold an open USB HID handle when sync or device is disabled!
         if !sync_enabled || !device.enabled {
@@ -851,7 +896,7 @@ async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u
                 id: device_id.clone(),
                 connected: false,
                 status_text: if !sync_enabled {
-                    "USB uvolněno".to_string()
+                    "Idle / Off".to_string()
                 } else {
                     "Pozastaveno".to_string()
                 },

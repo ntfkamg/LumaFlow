@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { Check, ChevronDown, Palette, Waves, Zap } from "lucide-vue-next";
-import { EFFECT_OPTIONS, effectLabel, type EffectStyle, type MoodKind } from "../types/lumaflow";
+import { EFFECT_OPTIONS, type EffectStyle, type MoodKind } from "../types/lumaflow";
+import { useI18n } from "../i18n/useI18n";
+
+const { t, tEffect, tEffectDesc } = useI18n();
 
 const props = defineProps<{
   modelValue: EffectStyle;
@@ -19,7 +22,7 @@ const emit = defineEmits<{
 const open = ref(false);
 const containerRef = ref<HTMLElement | null>(null);
 
-const currentLabel = computed(() => effectLabel(props.modelValue));
+const currentLabel = computed(() => tEffect(props.modelValue));
 const isFocusMood = computed(() => props.activeMood === "focus");
 const autoBlackoutMood = computed(
   () => props.activeMood === "party" || props.activeMood === "wild"
@@ -54,34 +57,33 @@ onBeforeUnmount(() => {
     <button
       type="button"
       @click="open = !open"
-      class="glass-control rounded-full px-4 py-2 flex items-center gap-2.5 text-[12.5px] font-medium text-white/92 cursor-pointer"
-      title="Zvolit styl světelného efektu, zámek palety a zhasínání segmentů"
+      class="aether-control px-3.5 py-2 flex items-center gap-2.5 text-[12px] font-medium cursor-pointer"
+      :title="t('effect.triggerTitle')"
     >
-      <Waves class="w-3.5 h-3.5 text-white/55 shrink-0" :stroke-width="1.6" />
+      <Waves class="w-3.5 h-3.5 text-[var(--aether-text-muted)] shrink-0" :stroke-width="1.5" />
       <span class="whitespace-nowrap">{{ currentLabel }}</span>
 
-      <!-- Subtle active state micro-icons -->
       <span
         v-if="paletteOnly || blackoutEffective"
-        class="flex items-center gap-1.5 pl-2 border-l border-white/10 text-white/60"
+        class="flex items-center gap-1.5 pl-2 border-l border-[var(--aether-rule)] text-[var(--aether-text-secondary)]"
       >
         <Palette
           v-if="paletteOnly"
           class="w-3.5 h-3.5"
-          :stroke-width="1.6"
+          :stroke-width="1.5"
           title="Jen z palety obalu alba"
         />
         <Zap
           v-if="blackoutEffective"
           class="w-3.5 h-3.5"
-          :stroke-width="1.6"
+          :stroke-width="1.5"
           title="Dynamický kontrast a zhasínání zón"
         />
       </span>
 
       <ChevronDown
-        class="w-3.5 h-3.5 text-white/45 transition-transform duration-200"
-        :stroke-width="1.6"
+        class="w-3.5 h-3.5 text-[var(--aether-text-muted)] transition-transform duration-150"
+        :stroke-width="1.5"
         :class="open ? 'rotate-180' : ''"
       />
     </button>
@@ -89,64 +91,68 @@ onBeforeUnmount(() => {
     <Transition name="popover-fade">
       <div
         v-if="open"
-        class="glass-popover absolute left-1/2 -translate-x-1/2 mt-2.5 w-84 rounded-[20px] p-2 z-40"
+        class="aether-popover absolute left-1/2 -translate-x-1/2 mt-2 w-84 p-2 z-40"
       >
-        <div class="px-3 pt-1 pb-2 text-[10.5px] font-medium uppercase tracking-widest text-white/35">
-          Styl efektu
-        </div>
+        <div class="px-2.5 pt-1 pb-2 aether-kicker">{{ t("effect.header") }}</div>
 
-        <div class="max-h-64 overflow-y-auto glass-scroll flex flex-col gap-0.5">
+        <div class="max-h-64 overflow-y-auto aether-scroll flex flex-col gap-0.5">
           <button
             v-for="opt in EFFECT_OPTIONS"
             :key="opt.id"
             type="button"
             @click="selectEffect(opt.id)"
-            class="w-full rounded-xl px-3 py-2 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+            class="w-full rounded-[4px] px-2.5 py-2 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
             :class="
               modelValue === opt.id
-                ? 'bg-white/12 text-white'
-                : 'text-white/75 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-[var(--aether-surface-2)] text-[var(--aether-text-primary)]'
+                : 'text-[var(--aether-text-secondary)] hover:bg-[var(--aether-surface-ghost)] hover:text-[var(--aether-text-primary)]'
             "
           >
             <div class="min-w-0">
-              <span class="text-[12.5px] font-medium block truncate">{{ opt.label }}</span>
-              <p class="text-[11px] text-white/40 truncate mt-0.5">
-                {{ opt.description }}
+              <span class="text-[12px] font-medium block truncate">{{ tEffect(opt.id) }}</span>
+              <p class="text-[10.5px] text-[var(--aether-text-muted)] truncate mt-0.5">
+                {{ tEffectDesc(opt.id) }}
               </p>
             </div>
             <Check
               v-if="modelValue === opt.id"
-              class="w-4 h-4 text-white shrink-0"
+              class="w-3.5 h-3.5 text-[var(--aether-text-primary)] shrink-0"
               :stroke-width="1.75"
             />
           </button>
         </div>
 
-        <!-- Minimalist Toggles: Palette Lock & Optical Segment Blackout -->
-        <div class="mt-2 pt-2 border-t border-white/[0.07] flex flex-col gap-0.5">
+        <!-- Crisp Editorial Toggles: Palette Lock & Optical Segment Blackout -->
+        <div class="mt-2 pt-2 border-t border-[var(--aether-rule)] flex flex-col gap-0.5">
           <button
             type="button"
             role="switch"
             :aria-checked="paletteOnly"
             @click="emit('update:paletteOnly', !paletteOnly)"
-            class="w-full rounded-2xl px-3 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.06] transition-colors cursor-pointer"
+            class="w-full rounded-[4px] px-2.5 py-2 flex items-center justify-between gap-3 text-left hover:bg-[var(--aether-surface-ghost)] transition-colors cursor-pointer"
           >
             <div class="flex items-center gap-2.5 min-w-0">
-              <Palette class="w-4 h-4 text-white/60 shrink-0" :stroke-width="1.6" />
+              <Palette class="w-3.5 h-3.5 text-[var(--aether-text-muted)] shrink-0" :stroke-width="1.5" />
               <div class="min-w-0">
-                <span class="text-[12.5px] font-medium text-white/90 block">Jen z palety</span>
-                <span class="text-[11px] text-white/40 block truncate">
-                  Pouze barvy obalu alba, bez duhy
+                <span class="text-[12px] font-medium text-[var(--aether-text-primary)] block">
+                  {{ t("effect.paletteOnly") }}
+                </span>
+                <span class="text-[10.5px] text-[var(--aether-text-muted)] block truncate">
+                  {{ t("effect.paletteOnlyDesc") }}
                 </span>
               </div>
             </div>
             <span
-              class="w-9 h-5 rounded-full p-0.5 transition-colors duration-200 flex items-center shrink-0"
-              :class="paletteOnly ? 'bg-white' : 'bg-white/15'"
+              class="w-8 h-4 rounded-[2px] p-0.5 transition-colors duration-150 flex items-center shrink-0"
+              :class="paletteOnly ? 'bg-[var(--aether-text-primary)]' : 'bg-white/12'"
             >
               <span
-                class="w-4 h-4 rounded-full transition-transform duration-200"
-                :class="paletteOnly ? 'translate-x-4 bg-zinc-950' : 'translate-x-0 bg-white/75'"
+                class="w-3 h-3 rounded-[1px] transition-transform duration-150"
+                :class="
+                  paletteOnly
+                    ? 'translate-x-4 bg-[var(--aether-bg)]'
+                    : 'translate-x-0 bg-[var(--aether-text-secondary)]'
+                "
               />
             </span>
           </button>
@@ -157,39 +163,43 @@ onBeforeUnmount(() => {
             :aria-checked="blackoutEffective"
             :disabled="isFocusMood"
             @click="emit('update:beatBlackout', !beatBlackout)"
-            class="w-full rounded-2xl px-3 py-2.5 flex items-center justify-between gap-3 text-left hover:bg-white/[0.06] disabled:opacity-45 transition-colors cursor-pointer"
+            class="w-full rounded-[4px] px-2.5 py-2 flex items-center justify-between gap-3 text-left hover:bg-[var(--aether-surface-ghost)] disabled:opacity-40 transition-colors cursor-pointer"
           >
             <div class="flex items-center gap-2.5 min-w-0">
-              <Zap class="w-4 h-4 text-white/60 shrink-0" :stroke-width="1.6" />
+              <Zap class="w-3.5 h-3.5 text-[var(--aether-text-muted)] shrink-0" :stroke-width="1.5" />
               <div class="min-w-0">
                 <div class="flex items-center gap-1.5">
-                  <span class="text-[12.5px] font-medium text-white/90">Zhasínat segmenty</span>
+                  <span class="text-[12px] font-medium text-[var(--aether-text-primary)]">
+                    {{ t("effect.beatBlackout") }}
+                  </span>
                   <span
                     v-if="autoBlackoutMood && !beatBlackout"
-                    class="font-mono-tech text-[10px] text-white/45"
+                    class="font-mono-tech text-[9.5px] text-[var(--aether-text-muted)]"
                   >
                     Auto
                   </span>
                   <span
                     v-else-if="isFocusMood"
-                    class="text-[10px] text-white/40"
+                    class="text-[10px] text-[var(--aether-text-muted)]"
                   >
-                    (vypnuto ve Focus)
+                    {{ t("effect.disabledInFocus") }}
                   </span>
                 </div>
-                <span class="text-[11px] text-white/40 block truncate">
-                  Optický kontrast & tmavá údolí do beatu
+                <span class="text-[10.5px] text-[var(--aether-text-muted)] block truncate">
+                  {{ t("effect.beatBlackoutDesc") }}
                 </span>
               </div>
             </div>
             <span
-              class="w-9 h-5 rounded-full p-0.5 transition-colors duration-200 flex items-center shrink-0"
-              :class="blackoutEffective ? 'bg-white' : 'bg-white/15'"
+              class="w-8 h-4 rounded-[2px] p-0.5 transition-colors duration-150 flex items-center shrink-0"
+              :class="blackoutEffective ? 'bg-[var(--aether-text-primary)]' : 'bg-white/12'"
             >
               <span
-                class="w-4 h-4 rounded-full transition-transform duration-200"
+                class="w-3 h-3 rounded-[1px] transition-transform duration-150"
                 :class="
-                  blackoutEffective ? 'translate-x-4 bg-zinc-950' : 'translate-x-0 bg-white/75'
+                  blackoutEffective
+                    ? 'translate-x-4 bg-[var(--aether-bg)]'
+                    : 'translate-x-0 bg-[var(--aether-text-secondary)]'
                 "
               />
             </span>

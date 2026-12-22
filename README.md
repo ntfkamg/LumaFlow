@@ -1,6 +1,6 @@
 # LumaFlow
 
-**LumaFlow** is a standalone, low-latency desktop music visualizer and smart lighting controller for Windows 11. Built with **Tauri v2 (Rust + Vue 3)** and styled with a translucent **Liquid Glass** aesthetic, it synchronizes your **WLED / Gledopto**, **Philips Hue**, **Aqara**, and **HyperX Alloy Origins** devices directly with Spotify and system audio—no cloud delays or browser extensions required.
+**LumaFlow** is a standalone, low-latency desktop music visualizer and smart lighting controller for Windows 11. Built with **Tauri v2 (Rust + Vue 3)** and styled with the **Aether — Editorial / Art Design** aesthetic (a GPU-first dark layered UI with matte surfaces, 1px hairlines, and high-contrast typography), it synchronizes your **WLED / Gledopto**, **Philips Hue**, **Aqara**, and **HyperX Alloy Origins** devices directly with Spotify and system audio—no cloud delays or browser extensions required.
 
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0078D6.svg)
@@ -13,11 +13,16 @@
 ## ✨ Features
 
 - **Low-Latency Audio Engine (WASAPI Loopback):** Captures system audio directly from Windows using Rust (`cpal` + `rustfft`) without needing a microphone or virtual audio cables.
-- **Native Spotify Integration (Zero OAuth):** Reads track metadata, playback state, and album artwork in real time via Windows **System Media Transport Controls (SMTC)** and extracts dominant color palettes automatically.
-- **Hybrid AI Light Director & `SongPhase` Detection:** Fetches initial track mood and audio features (energy, valence, tempo, mode) on track change via the **ReccoBeats API** with local caching, then tracks short-term vs. long-term energy, beat density, and spectral features every ~250 ms to classify track structure (`Intro`, `Verse`, `BuildUp`, `Drop`, `Breakdown`, `Outro`) and choreograph effects in `EffectStyle::Auto`. Includes local mood classification fallback with **ONNX Runtime (`ort`)** running on a **1.0 s inference interval** over a **3.5 s sliding window**, featuring lightweight **hysteresis (`MoodStabilizer`, ~2 s)** to prevent flicker and **instant track-change resets** via SMTC.
-- **Smart HSV Palette Enrichment:** Automatically evaluates album cover hue spread and saturation. When artwork is monochromatic or washed out (< 45° hue spread), LumaFlow boosts saturation and generates complementary/triadic contrasts—especially in concert mode.
+- **Native Spotify & Media Integration (Zero OAuth):** Reads track metadata, playback state, and album artwork in real time via Windows **System Media Transport Controls (SMTC)** and extracts dominant color palettes automatically.
+- **Calibrated `SongPhase` Light Director:** Tracks short-term (~0.75 s), pre-drop (~3.0 s), and long-term (~12.5 s) energy windows, sub-bass/bass ratios (20–150 Hz), spectral slopes, and beat density every ~250 ms to classify track structure (`Intro`, `Verse`, `BuildUp`, `Drop`, `Breakdown`, `Outro`)—tuned even for loudness-compressed music. Includes optional **ReccoBeats API** track feature lookup with local caching and **ONNX Runtime (`ort`)** fallback with hysteresis (`MoodStabilizer`).
+- **Predictive `.luma` Track Profiles (Opt-In):** Stores pure mathematical track timelines (UTF-8 JSON, `schema_version: 1`—**no audio, lyrics, cover art, or personal data**) in `%APPDATA%/LumaFlow/track_profiles.json`.
+  - **Offline Reverse Segmentation:** Records lightweight ~4 Hz raw metrics during playback (strictly opt-in via `auto_learn_enabled`, default `false`) and applies global percentile normalization and smoothing after the track finishes to build accurate phase boundaries.
+  - **Look-Ahead Playback:** Triggers `Drop` transitions ~400 ms ahead of the beat while live WASAPI audio drives micro-timing and brightness.
+  - **SMTC Whitelist & Safety Guards:** Native players (`Spotify.exe`, `Tidal.exe`, `AppleMusic.exe`, `foobar2000.exe`, `vlc.exe`) are enabled by default; browsers (`chrome.exe`, `msedge.exe`, `brave.exe`, `firefox.exe`) are **opt-in** with quality notices. Recordings with seeks, < 60% coverage, or tracks outside 60 s–15 min are automatically discarded.
+  - **Native Sharing (Export / Import):** Export individual profiles or your entire library as clean `.luma` files via native Windows dialogs to share with other users, or import community profiles directly.
+- **Smart HSV Palette Enrichment:** Evaluates album cover hue spread and saturation. When artwork is monochromatic or washed out (< 45° hue spread), LumaFlow boosts saturation and generates complementary/triadic contrasts—especially in concert mode.
 - **Concert-Grade `PAAAARTY` Mode:** High-contrast stage-lighting engine featuring symmetrical center bursts, dual BPM-synced sweep spotlights, and ~120–175 ms Gaussian blinder flashes on drops and strong beats.
-- **Authentic Liquid Glass UI & 60 FPS Visualizer:** Frameless Windows 11 window utilizing native dark **Mica vibrancy (`window-vibrancy`)**, explicit taskbar icon handling (`WM_SETICON`), layered refraction filters, ambient reactive backdrop orbs, and a hardware-accelerated HTML5 `<canvas>` spectrum (`SpectrumCanvas`) with optical glow, peak-decay columns, and beat bloom.
+- **Aether Editorial UI & GPU-First 60 FPS Visualizer:** Frameless Windows 11 window built for low GPU overhead—no chained `backdrop-filter: blur(...)`, no SVG refraction passes, and no per-frame `shadowBlur`. Features matte surfaces (`#08090c` / `#0f1117`), `tabular-nums` precision readouts, a lightweight ambient gradient layer animated solely via `transform` and `opacity`, and a crisp `SpectrumCanvas` with cached gradients, DPR capped at `1.5`, and automatic `requestAnimationFrame` pausing when hidden.
 - **Signed Auto-Updates:** Integrated Tauri v2 Updater with cryptographic signature verification fetching releases from GitHub Actions (`latest.json`).
 
 ---
@@ -41,15 +46,16 @@ LumaFlow strictly separates the UI from real-time processing to prevent jitter a
 
 ```text
 LumaFlow/
-├── src/                      # Vue 3 + TypeScript + Tailwind CSS v4 frontend
+├── src/                      # Vue 3 + TypeScript + Tailwind CSS v4 frontend (Aether Editorial UI)
 │   ├── composables/          # State, audio telemetry, devices, party FX, updater
-│   └── components/           # AmbientBackground, GlassDock, DeviceGrid, SpectrumCanvas
+│   └── components/           # AmbientBackground, SpectrumCanvas, NowPlayingCard, TrackProfilesModal, etc.
 └── src-tauri/src/            # Rust backend (async Tokio tasks & dedicated threads)
     ├── audio.rs              # WASAPI Loopback capture, FFT, beat detection
     ├── spotify.rs            # Windows SMTC metadata & album palette extraction
     ├── reccobeats.rs         # ReccoBeats API track-mood lookup & local cache
     ├── color.rs              # Shared RGB/HSV math & smart palette enrichment
-    ├── ai_engine.rs          # SongPhase Light Director, 1s sliding-window ONNX mood engine & MoodStabilizer
+    ├── ai_engine.rs          # Calibrated SongPhaseDirector, ONNX mood engine & MoodStabilizer
+    ├── track_profile.rs      # .luma TrackProfile store, offline segmentation, look-ahead & SMTC whitelist
     ├── effects.rs            # Standard & PAAAARTY concert effect generators
     ├── state.rs              # Shared app state & mode management
     └── drivers/
@@ -80,4 +86,4 @@ If you'd like to share a proposal or gather notes for anyone else who might want
 ## 🙏 Acknowledgements
 
 - **ReccoBeats API:** Used for optional initial track mood and audio feature lookup (with automatic local ONNX fallback when offline or unavailable).
-- **Tauri**, **Vue 3**, **ONNX Runtime (`ort`)**, **`cpal`**, **`rustfft`**, and **`window-vibrancy`**, which power the core app.kolikj
+- **Tauri**, **Vue 3**, **ONNX Runtime (`ort`)**, **`cpal`**, **`rustfft`**, and **`window-vibrancy`**, which power the core app.

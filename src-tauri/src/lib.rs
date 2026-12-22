@@ -6,6 +6,7 @@ mod effects;
 mod reccobeats;
 mod spotify;
 mod state;
+mod track_profile;
 
 use crate::drivers::hue::{HueEntertainmentArea, HuePairingResult};
 use crate::drivers::hyperx::HyperXDetectionInfo;
@@ -14,6 +15,7 @@ use crate::state::{
     AiModelStatus, AppConfig, AppSnapshot, AppState, AudioAppSession, AudioTelemetry, BassStyle,
     DeviceConfig, EffectStyle, LightMode, MoodKind, RgbColor,
 };
+use crate::track_profile::{ProfileSettings, TrackProfileSummary};
 use std::sync::Arc;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, State};
@@ -65,6 +67,21 @@ fn set_sync_enabled(
         // Immediately drop all USB HID handles (HyperX onboard restore + Trust GXT 160) synchronously
         drivers::hyperx::release_all_hyperx_devices();
         drivers::trust_gxt160::release_all_trust_gxt160_devices();
+    }
+    state.save_config()?;
+    Ok(state.config.read().clone())
+}
+
+#[tauri::command]
+fn set_language(state: State<'_, Arc<AppState>>, language: String) -> Result<AppConfig, String> {
+    let normalized = match language.trim().to_lowercase().as_str() {
+        "cs" | "cz" | "sk" => "cs".to_string(),
+        "en" => "en".to_string(),
+        other => return Err(format!("Unsupported language: {other}")),
+    };
+    {
+        let mut cfg = state.config.write();
+        cfg.language = Some(normalized);
     }
     state.save_config()?;
     Ok(state.config.read().clone())
@@ -433,6 +450,112 @@ fn media_control(action: String) -> Result<(), String> {
     spotify::send_media_command(&action)
 }
 
+#[tauri::command]
+fn list_track_profiles(state: State<'_, Arc<AppState>>) -> Vec<TrackProfileSummary> {
+    state.profile_store.list_summaries()
+}
+
+#[tauri::command]
+fn delete_track_profile(
+    state: State<'_, Arc<AppState>>,
+    key: String,
+) -> Result<Vec<TrackProfileSummary>, String> {
+    state.profile_store.delete(&key)?;
+    Ok(state.profile_store.list_summaries())
+}
+
+#[tauri::command]
+fn clear_track_profiles(state: State<'_, Arc<AppState>>) -> Result<usize, String> {
+    state.profile_store.clear()
+}
+
+#[tauri::command]
+fn get_profile_settings(state: State<'_, Arc<AppState>>) -> ProfileSettings {
+    state.config.read().profile_settings.clone()
+}
+
+#[tauri::command]
+fn set_profile_settings(
+    state: State<'_, Arc<AppState>>,
+    settings: ProfileSettings,
+) -> Result<ProfileSettings, String> {
+    {
+        let mut cfg = state.config.write();
+        cfg.profile_settings = settings.clone();
+    }
+    state.save_config()?;
+    Ok(settings)
+}
+
+#[tauri::command]
+async fn export_track_profile(
+    state: State<'_, Arc<AppState>>,
+    key: String,
+) -> Result<Option<String>, String> {
+    let profile = state
+        .profile_store
+        .get_by_key(&key)
+        .ok_or_else(|| "Profil skladby nebyl nalezen.".to_string())?;
+    let default_name =
+        track_profile::suggested_luma_filename(&profile.track.artist, &profile.track.title);
+
+    let chosen = tokio::task::spawn_blocking(move || {
+        track_profile::native_save_luma_dialog(&default_name)
+    })
+    .await
+    .map_err(|e| format!("Chyba dialogu pro uložení: {e}"))?;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    track_profile::write_single_luma_file(&path, &profile)?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
+async fn export_all_track_profiles(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<String>, String> {
+    let profiles = state.profile_store.all_profiles();
+    if profiles.is_empty() {
+        return Err("Nejsou uložené žádné profily k exportu.".to_string());
+    }
+
+    let chosen = tokio::task::spawn_blocking(|| {
+        track_profile::native_save_luma_dialog("LumaFlow_profiles.luma")
+    })
+    .await
+    .map_err(|e| format!("Chyba dialogu pro uložení: {e}"))?;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    track_profile::write_bundle_luma_file(&path, profiles)?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
+async fn import_track_profile(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Option<usize>, String> {
+    let chosen = tokio::task::spawn_blocking(track_profile::native_open_luma_dialog)
+        .await
+        .map_err(|e| format!("Chyba dialogu pro otevření: {e}"))?;
+
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("Nelze přečíst soubor {}: {e}", path.display()))?;
+    let profiles = track_profile::parse_luma_json(&raw)?;
+    let mut imported = 0usize;
+    for prof in profiles {
+        state.profile_store.upsert(prof)?;
+        imported += 1;
+    }
+    Ok(Some(imported))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -493,6 +616,7 @@ pub fn run() {
             list_audio_apps,
             set_audio_source,
             set_sync_enabled,
+            set_language,
             subscribe_audio_telemetry,
             set_global_mode,
             set_mood_override,
@@ -518,6 +642,14 @@ pub fn run() {
             detect_trust_gxt160,
             release_trust_gxt160,
             media_control,
+            list_track_profiles,
+            delete_track_profile,
+            clear_track_profiles,
+            get_profile_settings,
+            set_profile_settings,
+            export_track_profile,
+            export_all_track_profiles,
+            import_track_profile,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LumaFlow")

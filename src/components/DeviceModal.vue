@@ -14,12 +14,15 @@ import {
   X,
 } from "lucide-vue-next";
 import { useDevices } from "../composables/useDevices";
+import { useI18n } from "../i18n/useI18n";
 import type {
   DeviceConfig,
   HueEntertainmentArea,
   HyperXDetectionInfo,
   TrustGxt160DetectionInfo,
 } from "../types/lumaflow";
+
+const { t } = useI18n();
 
 const props = defineProps<{
   open: boolean;
@@ -408,26 +411,27 @@ function handleSubmit() {
     <Transition name="modal-backdrop">
       <div
         v-if="open"
-        class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4 font-ui"
+        class="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 font-ui"
         @click.self="emit('close')"
       >
         <div
-          class="modal-sheet glass-popover w-full max-w-2xl rounded-3xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto glass-scroll"
+          class="modal-sheet aether-popover w-full max-w-2xl p-7 flex flex-col gap-5 max-h-[90vh] overflow-y-auto aether-scroll"
         >
           <!-- Header -->
           <div class="flex items-center justify-between">
             <div>
               <h2 class="font-display text-lg font-bold text-white tracking-tight">
-                {{ editingDevice ? "Upravit zařízení" : "Přidat zařízení" }}
+                {{ editingDevice ? t("deviceModal.editTitle") : t("deviceModal.addTitle") }}
               </h2>
               <p class="text-xs text-white/45 mt-0.5">
-                Zvolte světelnou platformu nebo nativní USB HID periférii
+                {{ t("deviceModal.subtitle") }}
               </p>
             </div>
             <button
               type="button"
               @click="emit('close')"
-              class="w-8 h-8 rounded-full glass-control flex items-center justify-center text-white/55 hover:text-white cursor-pointer"
+              class="w-8 h-8 rounded-[4px] aether-control flex items-center justify-center text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] cursor-pointer"
+              :title="t('nav.close')"
             >
               <X class="w-4 h-4" :stroke-width="1.6" />
             </button>
@@ -440,17 +444,17 @@ function handleSubmit() {
               :key="opt.id"
               type="button"
               @click="kind = opt.id"
-              class="relative rounded-[14px] p-3.5 flex flex-col items-start gap-2.5 text-left transition-all duration-200 cursor-pointer"
+              class="relative rounded-[4px] p-3.5 flex flex-col items-start gap-2.5 text-left transition-colors duration-150 cursor-pointer border"
               :class="
                 kind === opt.id
-                  ? 'bg-white/14 text-white ring-1 ring-white/30 shadow-lg'
-                  : 'bg-white/[0.04] text-white/65 hover:bg-white/[0.08] hover:text-white'
+                  ? 'bg-[var(--aether-surface-2)] text-[var(--aether-text-primary)] border-[var(--aether-rule-strong)]'
+                  : 'bg-[var(--aether-surface-ghost)] text-[var(--aether-text-secondary)] border-[var(--aether-rule)] hover:bg-[var(--aether-surface-2)] hover:text-[var(--aether-text-primary)]'
               "
             >
               <div class="w-full flex items-center justify-between">
                 <div
-                  class="w-8 h-8 rounded-xl flex items-center justify-center transition-colors"
-                  :class="kind === opt.id ? 'bg-white text-zinc-950' : 'bg-white/[0.07] text-white/75'"
+                  class="w-7 h-7 rounded-[4px] flex items-center justify-center transition-colors"
+                  :class="kind === opt.id ? 'bg-[var(--aether-text-primary)] text-[var(--aether-bg)]' : 'bg-white/[0.06] text-[var(--aether-text-secondary)]'"
                 >
                   <component :is="opt.icon" class="w-4 h-4" :stroke-width="1.6" />
                 </div>
@@ -473,7 +477,7 @@ function handleSubmit() {
           <!-- Name & Zone -->
           <div class="grid grid-cols-2 gap-3.5">
             <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
-              <span>Název</span>
+              <span>{{ t("deviceModal.name") }}</span>
               <input
                 v-model="name"
                 type="text"
@@ -482,18 +486,18 @@ function handleSubmit() {
                     ? 'HyperX Alloy Origins'
                     : kind === 'trust_gxt160'
                       ? 'Trust GXT 160 Ture'
-                      : 'např. Monitor LED'
+                      : 'Monitor LED'
                 "
-                class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white"
+                class="aether-input px-3 py-2 text-xs"
               />
             </label>
             <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
-              <span>Zóna</span>
+              <span>{{ t("deviceModal.zone") }}</span>
               <input
                 v-model="zone"
                 type="text"
-                placeholder="např. Pracovna"
-                class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white"
+                placeholder="Desk"
+                class="aether-input px-3 py-2 text-xs"
               />
             </label>
           </div>
@@ -508,7 +512,7 @@ function handleSubmit() {
                   v-model="wledIp"
                   type="text"
                   placeholder="192.168.1.50"
-                  class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                  class="aether-input px-3 py-2 text-xs font-mono-tech"
                 />
               </label>
               <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
@@ -516,7 +520,7 @@ function handleSubmit() {
                 <input
                   v-model.number="wledPort"
                   type="number"
-                  class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                  class="aether-input px-3 py-2 text-xs font-mono-tech"
                 />
               </label>
               <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
@@ -526,7 +530,7 @@ function handleSubmit() {
                   type="number"
                   min="1"
                   max="2000"
-                  class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                  class="aether-input px-3 py-2 text-xs font-mono-tech"
                 />
               </label>
               <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
@@ -536,7 +540,7 @@ function handleSubmit() {
                   type="number"
                   min="10"
                   max="60"
-                  class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                  class="aether-input px-3 py-2 text-xs font-mono-tech"
                 />
               </label>
             </div>
@@ -550,14 +554,14 @@ function handleSubmit() {
                     v-model="hueBridgeIp"
                     type="text"
                     placeholder="192.168.1.10"
-                    class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                    class="aether-input px-3 py-2 text-xs font-mono-tech"
                   />
                 </label>
                 <button
                   type="button"
                   :disabled="busy"
                   @click="handlePairHue"
-                  class="bg-white text-zinc-950 rounded-full px-4 py-2.5 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+                  class="bg-[var(--aether-text-primary)] text-[var(--aether-bg)] rounded-[4px] px-4 py-2 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
                   title="Nejprve stiskněte tlačítko na Hue Bridge"
                 >
                   <Link2 class="w-3.5 h-3.5" :stroke-width="1.6" />
@@ -571,7 +575,7 @@ function handleSubmit() {
                   <input
                     v-model="hueUsername"
                     type="text"
-                    class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                    class="aether-input px-3 py-2 text-xs font-mono-tech"
                   />
                 </label>
                 <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
@@ -579,7 +583,7 @@ function handleSubmit() {
                   <input
                     v-model="hueClientKey"
                     type="password"
-                    class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                    class="aether-input px-3 py-2 text-xs font-mono-tech"
                   />
                 </label>
               </div>
@@ -592,7 +596,7 @@ function handleSubmit() {
                     <button
                       type="button"
                       @click="hueDropdownOpen = !hueDropdownOpen"
-                      class="glass-input w-full rounded-2xl px-3.5 py-2.5 text-xs text-white flex items-center justify-between gap-2 cursor-pointer"
+                      class="aether-input w-full px-3 py-2 text-xs flex items-center justify-between gap-2 cursor-pointer"
                     >
                       <span class="truncate">{{ selectedHueAreaLabel }}</span>
                       <ChevronDown
@@ -605,7 +609,7 @@ function handleSubmit() {
                     <Transition name="popover-fade">
                       <div
                         v-if="hueDropdownOpen"
-                        class="glass-popover absolute left-0 right-0 mt-1.5 rounded-2xl p-1.5 z-50 flex flex-col gap-0.5"
+                        class="aether-popover absolute left-0 right-0 mt-1.5 p-1.5 z-50 flex flex-col gap-0.5"
                       >
                         <button
                           v-for="area in hueAreas"
@@ -635,7 +639,7 @@ function handleSubmit() {
                     v-model="hueAreaId"
                     type="text"
                     placeholder="UUID oblasti"
-                    class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                    class="aether-input px-3 py-2 text-xs font-mono-tech"
                   />
                 </div>
 
@@ -643,7 +647,7 @@ function handleSubmit() {
                   type="button"
                   :disabled="busy || !hueUsername"
                   @click="handleFetchHueAreas"
-                  class="glass-control rounded-full px-3.5 py-2.5 text-xs font-medium text-white/80 hover:text-white flex items-center gap-1.5 disabled:opacity-35 cursor-pointer"
+                  class="aether-control px-3.5 py-2 text-xs font-medium flex items-center gap-1.5 disabled:opacity-35 cursor-pointer"
                 >
                   <RefreshCw
                     class="w-3.5 h-3.5"
@@ -664,7 +668,7 @@ function handleSubmit() {
                     v-model="aqaraHaUrl"
                     type="text"
                     placeholder="http://homeassistant.local:8123"
-                    class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                    class="aether-input px-3 py-2 text-xs font-mono-tech"
                   />
                 </label>
                 <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
@@ -673,7 +677,7 @@ function handleSubmit() {
                     v-model="aqaraEntityId"
                     type="text"
                     placeholder="light.aqara_bulb"
-                    class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                    class="aether-input px-3 py-2 text-xs font-mono-tech"
                   />
                 </label>
               </div>
@@ -683,7 +687,7 @@ function handleSubmit() {
                 <input
                   v-model="aqaraToken"
                   type="password"
-                  class="glass-input rounded-2xl px-3.5 py-2.5 text-xs text-white font-mono-tech"
+                  class="aether-input px-3 py-2 text-xs font-mono-tech"
                 />
               </label>
 
@@ -701,7 +705,7 @@ function handleSubmit() {
                     min="1500"
                     max="4000"
                     step="100"
-                    class="apple-slider mt-1"
+                    class="aether-slider mt-1"
                   />
                 </label>
                 <label class="flex flex-col gap-1.5 text-[11.5px] font-medium text-white/55">
@@ -717,7 +721,7 @@ function handleSubmit() {
                     min="0.5"
                     max="3.5"
                     step="0.1"
-                    class="apple-slider mt-1"
+                    class="aether-slider mt-1"
                   />
                 </label>
               </div>
@@ -727,7 +731,7 @@ function handleSubmit() {
                   type="button"
                   :disabled="busy"
                   @click="handleTestHa"
-                  class="glass-control rounded-full px-4 py-1.5 text-xs font-medium text-white/80 hover:text-white cursor-pointer disabled:opacity-40"
+                  class="aether-control px-3.5 py-1.5 text-xs font-medium cursor-pointer disabled:opacity-40"
                 >
                   Otestovat WebSocket
                 </button>
@@ -736,7 +740,7 @@ function handleSubmit() {
 
             <!-- HyperX Alloy Origins Native USB HID (no IP/port needed!) -->
             <div v-else-if="kind === 'hyperx'" key="hyperx" class="flex flex-col gap-3.5">
-              <div class="rounded-[14px] bg-white/[0.04] px-4 py-3.5 flex items-center justify-between gap-3">
+              <div class="rounded-[4px] bg-[var(--aether-bg)] border border-[var(--aether-rule)] px-4 py-3.5 flex items-center justify-between gap-3">
                 <div class="flex items-center gap-3 min-w-0">
                   <div
                     class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
@@ -782,7 +786,7 @@ function handleSubmit() {
                   type="button"
                   :disabled="hyperxChecking"
                   @click="handleDetectHyperX"
-                  class="glass-control rounded-full px-3.5 py-1.5 text-xs font-medium text-white/80 hover:text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                  class="aether-control px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
                 >
                   <RefreshCw
                     class="w-3.5 h-3.5"
@@ -805,7 +809,7 @@ function handleSubmit() {
                     min="20"
                     max="60"
                     step="5"
-                    class="apple-slider mt-1"
+                    class="aether-slider mt-1"
                   />
                 </label>
 
@@ -820,7 +824,7 @@ function handleSubmit() {
                     min="14"
                     max="22"
                     step="1"
-                    class="apple-slider mt-1"
+                    class="aether-slider mt-1"
                   />
                 </label>
               </div>
@@ -833,7 +837,7 @@ function handleSubmit() {
 
             <!-- Trust GXT 160 Ture Native USB HID (no IP/port needed, rate-limited 1–15 FPS) -->
             <div v-else key="trust_gxt160" class="flex flex-col gap-3.5">
-              <div class="rounded-[14px] bg-white/[0.04] px-4 py-3.5 flex items-center justify-between gap-3">
+              <div class="rounded-[4px] bg-[var(--aether-bg)] border border-[var(--aether-rule)] px-4 py-3.5 flex items-center justify-between gap-3">
                 <div class="flex items-center gap-3 min-w-0">
                   <div
                     class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
@@ -879,7 +883,7 @@ function handleSubmit() {
                   type="button"
                   :disabled="trustChecking"
                   @click="handleDetectTrustGxt160"
-                  class="glass-control rounded-full px-3.5 py-1.5 text-xs font-medium text-white/80 hover:text-white flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
+                  class="aether-control px-3 py-1.5 text-xs font-medium flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-40"
                 >
                   <RefreshCw
                     class="w-3.5 h-3.5"
@@ -903,7 +907,7 @@ function handleSubmit() {
                   min="1"
                   max="15"
                   step="1"
-                  class="apple-slider mt-1"
+                  class="aether-slider mt-1"
                 />
               </label>
 
@@ -924,20 +928,20 @@ function handleSubmit() {
           </p>
 
           <!-- Footer -->
-          <div class="flex items-center justify-end gap-2.5 pt-2 border-t border-white/[0.07]">
+          <div class="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--aether-rule)]">
             <button
               type="button"
               @click="emit('close')"
-              class="glass-control rounded-full px-4 py-2 text-xs font-medium text-white/70 hover:text-white cursor-pointer"
+              class="aether-control px-4 py-2 text-xs font-medium text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] cursor-pointer"
             >
-              Zrušit
+              {{ t("deviceModal.cancel") }}
             </button>
             <button
               type="button"
               @click="handleSubmit"
-              class="bg-white text-zinc-950 rounded-full px-5 py-2 text-xs font-semibold hover:opacity-90 active:scale-95 transition cursor-pointer"
+              class="bg-[var(--aether-text-primary)] text-[var(--aether-bg)] rounded-[4px] px-5 py-2 text-xs font-semibold hover:opacity-90 transition cursor-pointer"
             >
-              {{ editingDevice ? "Uložit změny" : "Přidat" }}
+              {{ editingDevice ? t("deviceModal.save") : t("deviceModal.add") }}
             </button>
           </div>
         </div>

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { LightMode } from "../types/lumaflow";
+import { useI18n } from "../i18n/useI18n";
+
+const { t } = useI18n();
 
 const props = withDefaults(
   defineProps<{
@@ -22,12 +25,12 @@ const emit = defineEmits<{
 
 const modes = computed<Array<{ id: LightMode; label: string; hint: string }>>(() => {
   const base: Array<{ id: LightMode; label: string; hint: string }> = [
-    { id: "auto", label: "Auto", hint: "AI nálada a barvy hudby" },
-    { id: "bass_only", label: "Bass", hint: "Sub-bass / Bass 20–150 Hz" },
-    { id: "static", label: "Static", hint: "Pevná barva nebo obal alba" },
+    { id: "auto", label: t("mode.auto"), hint: t("mode.autoHint") },
+    { id: "bass_only", label: t("mode.bass"), hint: t("mode.bassHint") },
+    { id: "static", label: t("mode.static"), hint: t("mode.staticHint") },
   ];
   if (props.allowPartyMode) {
-    base.push({ id: "party", label: "PAAAARTY", hint: "Koncertní režim pro toto zařízení" });
+    base.push({ id: "party", label: t("mode.party"), hint: t("mode.partyHint") });
   }
   return base;
 });
@@ -39,23 +42,23 @@ function selectMode(mode: LightMode | null) {
 
 <template>
   <div
-    class="font-ui inline-flex items-center p-1 rounded-full glass-segment-track gap-0.5 flex-wrap"
-    :class="compact ? 'text-[11px]' : 'text-[12.5px]'"
+    class="font-ui inline-flex items-center p-0.5 aether-segment-track gap-0.5 flex-wrap"
+    :class="compact ? 'text-[10.5px]' : 'text-[12px]'"
   >
     <button
       v-if="props.allowGlobalInherit"
       type="button"
       @click="selectMode(null)"
-      title="Použít globální režim"
-      class="rounded-full font-medium transition-all duration-200 cursor-pointer"
+      :title="t('mode.globalHint')"
+      class="rounded-[2px] font-medium transition-colors duration-150 cursor-pointer"
       :class="[
-        compact ? 'px-2.5 py-1' : 'px-4 py-1.5',
+        compact ? 'px-2.5 py-1' : 'px-3.5 py-1.5',
         modelValue === null
-          ? 'bg-white text-zinc-950 font-semibold shadow-sm'
-          : 'text-white/55 hover:text-white',
+          ? 'bg-[var(--aether-text-primary)] text-[var(--aether-bg)] font-semibold'
+          : 'text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)]',
       ]"
     >
-      Globální
+      {{ t("mode.global") }}
     </button>
 
     <button
@@ -64,12 +67,12 @@ function selectMode(mode: LightMode | null) {
       type="button"
       @click="selectMode(m.id)"
       :title="m.hint"
-      class="rounded-full font-medium transition-all duration-200 cursor-pointer"
+      class="rounded-[2px] font-medium transition-colors duration-150 cursor-pointer"
       :class="[
-        compact ? 'px-2.5 py-1' : 'px-4 py-1.5',
+        compact ? 'px-2.5 py-1' : 'px-3.5 py-1.5',
         modelValue === m.id
-          ? 'bg-white text-zinc-950 font-semibold shadow-sm'
-          : 'text-white/55 hover:text-white',
+          ? 'bg-[var(--aether-text-primary)] text-[var(--aether-bg)] font-semibold'
+          : 'text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)]',
       ]"
     >
       {{ m.label }}

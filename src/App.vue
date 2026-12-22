@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { SlidersHorizontal } from "lucide-vue-next";
 import AmbientBackground from "./components/AmbientBackground.vue";
 import TitleBar from "./components/TitleBar.vue";
@@ -10,17 +10,22 @@ import DeviceGrid from "./components/DeviceGrid.vue";
 import DeviceModal from "./components/DeviceModal.vue";
 import AiModelModal from "./components/AiModelModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
+import TrackProfilesModal from "./components/TrackProfilesModal.vue";
 import { useLumaFlowState } from "./composables/useLumaFlowState";
 import { useAudioTelemetry } from "./composables/useAudioTelemetry";
 import { useDevices } from "./composables/useDevices";
 import { usePartyAnimation } from "./composables/usePartyAnimation";
 import { useUpdater } from "./composables/useUpdater";
+import { useI18n } from "./i18n/useI18n";
 import { rgbToCss, type MoodKind } from "./types/lumaflow";
+
+const { t, initLocale } = useI18n();
 
 const ambientRef = ref<InstanceType<typeof AmbientBackground> | null>(null);
 const spectrumRef = ref<InstanceType<typeof SpectrumCanvas> | null>(null);
 const spectrumShockwaveRef = ref<HTMLElement | null>(null);
 const partySlamRef = ref<HTMLElement | null>(null);
+const profilesModalOpen = ref(false);
 
 const {
   config,
@@ -109,6 +114,15 @@ function handleSensitivityInput(event: Event) {
   setAudioSensitivity(parseFloat((event.target as HTMLInputElement).value));
 }
 
+const aetherAccentVars = computed(() => {
+  const c = primaryAccent.value;
+  return {
+    "--aether-accent": rgbToCss(c),
+    "--aether-accent-soft": rgbToCss(c, 0.13),
+    "--aether-accent-rule": rgbToCss(c, 0.44),
+  };
+});
+
 let unregisterFrame: (() => void) | null = null;
 
 onMounted(async () => {
@@ -121,6 +135,7 @@ onMounted(async () => {
 
   const [snap] = await Promise.all([hydrateSnapshot(), refreshAudioSources()]);
   applyAudioSnapshot(snap);
+  await initLocale(snap.config.language);
   await startSubscriptions();
   scheduleStartupCheck(3000);
 });
@@ -134,11 +149,12 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <!-- Clean Dark Translucent Frameless Window Shell over native Windows 11 Mica Blur -->
+  <!-- Aether Editorial Matte Print Shell (#08090c, crisp 6px gallery corners, ZERO chained blur) -->
   <div
-    class="w-full h-full flex flex-col rounded-3xl overflow-hidden relative bg-[rgba(14,14,18,0.74)] border border-white/[0.10] shadow-[inset_0_1px_0_rgba(255,255,255,0.14)]"
+    class="w-full h-full flex flex-col rounded-[6px] overflow-hidden relative bg-[var(--aether-bg)] border border-[var(--aether-rule)] text-[var(--aether-text-primary)]"
+    :style="aetherAccentVars"
   >
-    <!-- Live 2-Orb Ambient Background with subtle PAAAARTY/Drop breathing -->
+    <!-- Ultra-low-contrast GPU-composited radial ambient aura (zero filter: blur) -->
     <AmbientBackground
       ref="ambientRef"
       :primary-color="primaryAccent"
@@ -154,25 +170,20 @@ onBeforeUnmount(() => {
     >
       <div
         ref="partySlamRef"
-        class="glass-popover rounded-full px-10 py-4 opacity-0 flex items-center gap-3.5"
-        :style="{
-          boxShadow: `inset 0 1px 0 rgba(255,255,255,0.22), 0 24px 64px ${rgbToCss(primaryAccent, 0.45)}`,
-        }"
+        class="aether-popover px-10 py-4 opacity-0 flex items-center gap-3.5"
+        :style="{ borderColor: 'var(--aether-accent-rule)' }"
       >
         <span
-          class="w-3 h-3 rounded-full"
-          :style="{
-            backgroundColor: rgbToCss(primaryAccent),
-            boxShadow: `0 0 16px ${rgbToCss(primaryAccent)}`,
-          }"
+          class="w-2.5 h-2.5 rounded-full"
+          :style="{ backgroundColor: 'var(--aether-accent)' }"
         />
-        <span class="font-display text-3xl font-extrabold text-white tracking-wider">
+        <span class="font-display text-3xl font-extrabold text-[var(--aether-text-primary)] tracking-wider">
           PAAAARTY
         </span>
       </div>
     </div>
 
-    <!-- Frameless TitleBar with Two-Section System / Process Loopback Selector -->
+    <!-- Editorial Masthead TitleBar -->
     <TitleBar
       :audio-active="audioActive"
       :audio-device="audioDeviceName"
@@ -190,12 +201,13 @@ onBeforeUnmount(() => {
       @select-audio-source="selectAudioSource"
       @refresh-audio-sources="refreshAudioSources"
       @open-updater="openUpdaterModal"
+      @open-profiles="profilesModalOpen = true"
     />
 
-    <!-- Clean Editorial Workspace Shell -->
-    <main class="relative z-10 flex-1 overflow-y-auto glass-scroll px-7 pb-7 pt-2 flex flex-col gap-6">
-      <!-- TOP ROW: Hero Now Playing (452px) + Full-Height Epic FFT Spectrum -->
-      <div class="grid grid-cols-1 lg:grid-cols-[452px_1fr] gap-6 lg:h-[360px] shrink-0">
+    <!-- Open Editorial Workspace divided by 1px Hairline Rules -->
+    <main class="relative z-10 flex-1 overflow-y-auto aether-scroll px-8 py-6 flex flex-col gap-7">
+      <!-- TOP ROW: Gallery Now Playing + Hairline-Separated Precision FFT Analyzer -->
+      <div class="grid grid-cols-1 lg:grid-cols-[440px_1fr] gap-8 lg:h-[348px] shrink-0">
         <NowPlayingCard
           class="h-full"
           :media="media"
@@ -206,29 +218,32 @@ onBeforeUnmount(() => {
           @media-action="sendMediaAction"
           @pick-swatch="(c) => setGlobalStaticColor(c, false)"
           @open-ai-modal="openAiModal"
+          @open-profiles-modal="profilesModalOpen = true"
         />
 
         <section
-          class="party-stagger-item glass-panel rounded-[20px] h-[290px] lg:h-full p-6 flex flex-col relative overflow-hidden"
+          class="party-stagger-item h-[280px] lg:h-full lg:border-l lg:border-[var(--aether-rule)] lg:pl-8 flex flex-col relative overflow-hidden"
         >
           <div
             ref="spectrumShockwaveRef"
-            class="absolute inset-0 rounded-[20px] pointer-events-none opacity-0"
-            :style="{
-              boxShadow: `inset 0 0 42px ${rgbToCss(primaryAccent, 0.55)}, inset 0 0 80px ${rgbToCss(secondaryAccent, 0.30)}`,
-            }"
+            class="absolute inset-0 pointer-events-none opacity-0 border"
+            :style="{ borderColor: 'var(--aether-accent-rule)' }"
           />
 
-          <div class="absolute top-6 left-7 right-7 z-10 flex items-center justify-between pointer-events-none">
-            <span class="font-mono-tech text-[11px] text-white/40 tracking-wide">
-              FFT · 60 Hz
-            </span>
+          <div class="flex items-center justify-between pb-3 border-b border-[var(--aether-rule)] shrink-0">
+            <div class="flex items-center gap-3">
+              <span class="aether-kicker">{{ t("spectrum.title") }}</span>
+              <span class="font-mono-tech text-[10px] text-[var(--aether-text-muted)]">
+                60 HZ · 64 BINS
+              </span>
+            </div>
 
             <div
-              class="pointer-events-auto flex items-center gap-2.5 text-[11px] text-white/45"
-              title="Citlivost audio analyzátoru"
+              class="flex items-center gap-2.5 text-[var(--aether-text-secondary)]"
+              :title="t('spectrum.sensitivityTitle')"
             >
-              <SlidersHorizontal class="w-3.5 h-3.5" :stroke-width="1.6" />
+              <SlidersHorizontal class="w-3.5 h-3.5 text-[var(--aether-text-muted)]" :stroke-width="1.5" />
+              <span class="aether-kicker hidden sm:inline">{{ t("spectrum.gain") }}</span>
               <input
                 type="range"
                 min="0.3"
@@ -236,12 +251,15 @@ onBeforeUnmount(() => {
                 step="0.05"
                 :value="config.audio_sensitivity"
                 @input="handleSensitivityInput"
-                class="apple-slider w-24"
+                class="aether-slider w-24"
               />
+              <span class="font-mono-tech text-[10.5px] text-[var(--aether-text-secondary)] w-8 text-right">
+                {{ config.audio_sensitivity.toFixed(1) }}×
+              </span>
             </div>
           </div>
 
-          <div class="w-full h-full pt-4">
+          <div class="w-full flex-1 min-h-0 pt-2">
             <SpectrumCanvas
               ref="spectrumRef"
               :primary-color="primaryAccent"
@@ -253,7 +271,7 @@ onBeforeUnmount(() => {
         </section>
       </div>
 
-      <!-- MIDDLE ROW: Slim Editorial Control Dock -->
+      <!-- MIDDLE ROW: Full-Width Editorial Hairline Control Bar -->
       <GlassDock
         :config="config"
         :active-mood="mood.mood"
@@ -270,7 +288,7 @@ onBeforeUnmount(() => {
         @toggle-use-album="toggleGlobalUseAlbumColor"
       />
 
-      <!-- BOTTOM ROW: Balanced Full-Width Devices & Zones -->
+      <!-- BOTTOM ROW: Matte Editorial Device Modules -->
       <DeviceGrid
         :devices="config.devices"
         :device-statuses="deviceStatuses"
@@ -311,5 +329,10 @@ onBeforeUnmount(() => {
     :error="updateError"
     @close="closeUpdaterModal"
     @install="downloadAndInstall"
+  />
+
+  <TrackProfilesModal
+    :open="profilesModalOpen"
+    @close="profilesModalOpen = false"
   />
 </template>

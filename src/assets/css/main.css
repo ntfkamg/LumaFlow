@@ -4,6 +4,33 @@
   :root {
     color-scheme: dark;
     font-family: "DM Sans", "Inter", "SF Pro Text", "Segoe UI Variable Text", -apple-system, BlinkMacSystemFont, sans-serif;
+
+    /* ========================================================================
+       Aether — Editorial / Art Design Tokens (Matte Print, GPU-First, Zero Blur)
+       ======================================================================== */
+    --aether-bg: #08090c;
+    --aether-surface-1: #0f1117;
+    --aether-surface-2: #151821;
+    --aether-surface-ghost: rgba(255, 255, 255, 0.025);
+
+    /* Crisp Hairline Rules (replaces heavy shadows & chained backdrop blurs) */
+    --aether-rule: rgba(255, 255, 255, 0.09);
+    --aether-rule-strong: rgba(255, 255, 255, 0.18);
+
+    /* Editorial Ink Palette (warm off-white print tone) */
+    --aether-text-primary: #f4f3ef;
+    --aether-text-secondary: #9a9da6;
+    --aether-text-muted: #5e626e;
+
+    /* Dynamic Curated Accent (updated live from active track / ReccoBeats) */
+    --aether-accent: rgb(56, 189, 248);
+    --aether-accent-soft: rgba(56, 189, 248, 0.13);
+    --aether-accent-rule: rgba(56, 189, 248, 0.44);
+
+    /* Sharp Gallery Geometry */
+    --aether-radius-sm: 2px;
+    --aether-radius-md: 4px;
+    --aether-radius-lg: 6px;
   }
 
   html,
@@ -15,182 +42,184 @@
     margin: 0;
     padding: 0;
     background: transparent;
+    color: var(--aether-text-primary);
     overflow: hidden;
   }
 }
 
-/* Editorial Display Font (Logo, Track Title, Section Headings, Prominent Mood) */
+/* ============================================================================
+   Editorial Typography Hierarchy
+   ============================================================================ */
 .font-display {
   font-family: "Syne", "DM Sans", sans-serif;
+  letter-spacing: -0.02em;
 }
 
-/* Crisp UI Sans for Buttons, Pill Selectors, Modals & Controls */
 .font-ui {
   font-family: "DM Sans", "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.005em;
 }
 
-/* Monospace Technical Readouts (BPM, FPS, IP, %, Hz) */
 .font-mono-tech {
   font-family: "JetBrains Mono", "Inter", ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
 }
 
-/* ============================================================================
-   Clean 2-Orb Ambient Background (deep #09090b base, zero muddy blending)
-   ============================================================================ */
-.ambient-orb {
-  position: absolute;
-  border-radius: 9999px;
-  pointer-events: none;
-  filter: blur(120px);
-  will-change: transform, background;
-  transition: background 1.8s ease-in-out, opacity 1.5s ease-in-out;
+.aether-kicker {
+  font-family: "DM Sans", "Inter", sans-serif;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--aether-text-muted);
 }
 
-@keyframes orbFloatA {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1);
-  }
-  100% {
-    transform: translate3d(3%, 4%, 0) scale(1.06);
-  }
-}
-
-@keyframes orbFloatB {
-  0% {
-    transform: translate3d(0, 0, 0) scale(1.04);
-  }
-  100% {
-    transform: translate3d(-4%, -3%, 0) scale(0.96);
-  }
-}
-
-.orb-float-a {
-  animation: orbFloatA 24s ease-in-out infinite alternate;
-}
-
-.orb-float-b {
-  animation: orbFloatB 28s ease-in-out infinite alternate;
+.aether-headline {
+  font-family: "Syne", "DM Sans", sans-serif;
+  letter-spacing: -0.02em;
+  line-height: 1.08;
+  color: var(--aether-text-primary);
 }
 
 /* ============================================================================
-   Pure visionOS / macOS Liquid Glass Surfaces (minimalist, crisp, quiet)
+   GPU-First Matte Editorial Surfaces (ZERO backdrop-filter / SVG filters)
    ============================================================================ */
-.glass-panel {
-  background: rgba(255, 255, 255, 0.045);
-  backdrop-filter: blur(40px) saturate(160%);
-  -webkit-backdrop-filter: blur(40px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 20px 44px -18px rgba(0, 0, 0, 0.55);
+.aether-panel {
+  background-color: var(--aether-surface-1);
+  border: 1px solid var(--aether-rule);
+  border-radius: var(--aether-radius-lg);
 }
 
-.glass-popover {
-  background: rgba(18, 18, 22, 0.84);
-  backdrop-filter: blur(44px) saturate(180%);
-  -webkit-backdrop-filter: blur(44px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 24px 54px -12px rgba(0, 0, 0, 0.72);
+.aether-popover {
+  background-color: #11131a;
+  border: 1px solid var(--aether-rule-strong);
+  border-radius: var(--aether-radius-lg);
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.62);
 }
 
-.glass-control {
-  background: rgba(255, 255, 255, 0.055);
-  transition: background 180ms ease, color 180ms ease, transform 160ms ease;
+.aether-control {
+  background-color: var(--aether-surface-ghost);
+  border: 1px solid var(--aether-rule);
+  border-radius: var(--aether-radius-md);
+  color: var(--aether-text-primary);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.glass-control:hover {
-  background: rgba(255, 255, 255, 0.10);
+.aether-control:hover {
+  background-color: var(--aether-surface-2);
+  border-color: var(--aether-rule-strong);
 }
 
-.glass-control:active {
-  transform: scale(0.97);
+.aether-control:active {
+  transform: translateY(0.5px);
 }
 
-.glass-segment-track {
-  background: rgba(255, 255, 255, 0.05);
+.aether-segment-track {
+  background-color: var(--aether-bg);
+  border: 1px solid var(--aether-rule);
+  border-radius: var(--aether-radius-md);
 }
 
-.glass-input {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: border-color 160ms ease, background-color 160ms ease;
+.aether-input {
+  background-color: var(--aether-bg);
+  border: 1px solid var(--aether-rule);
+  border-radius: var(--aether-radius-md);
+  color: var(--aether-text-primary);
+  transition: border-color 140ms ease, background-color 140ms ease;
 }
 
-.glass-input:focus {
+.aether-input:focus {
   outline: none;
-  border-color: rgba(255, 255, 255, 0.24);
-  background: rgba(255, 255, 255, 0.08);
+  border-color: var(--aether-rule-strong);
+  background-color: var(--aether-surface-1);
 }
 
 /* ============================================================================
-   Apple Control Center Minimalist Slider
+   Subtle GPU-Composited Ambient Aura (transform + opacity ONLY, ZERO blur!)
    ============================================================================ */
-input[type="range"].apple-slider {
+@keyframes aetherAuraDrift {
+  0% {
+    transform: translate3d(0%, 0%, 0) scale(1);
+    opacity: 0.85;
+  }
+  100% {
+    transform: translate3d(4%, 3%, 0) scale(1.06);
+    opacity: 1;
+  }
+}
+
+.aether-aura-motion {
+  will-change: transform, opacity;
+  animation: aetherAuraDrift 28s ease-in-out infinite alternate;
+}
+
+.aether-aura-paused {
+  animation-play-state: paused;
+}
+
+/* ============================================================================
+   Precision Instrument Slider (Hairline Track + Crisp Gallery Thumb)
+   ============================================================================ */
+input[type="range"].aether-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
-  border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.14);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--aether-rule-strong);
   outline: none;
   cursor: pointer;
 }
 
-input[type="range"].apple-slider::-webkit-slider-thumb {
+input[type="range"].aether-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 13px;
-  height: 13px;
-  border-radius: 9999px;
-  background: #ffffff;
-  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
+  width: 10px;
+  height: 10px;
+  border-radius: var(--aether-radius-sm);
+  background: var(--aether-text-primary);
+  border: 1px solid var(--aether-bg);
   cursor: pointer;
-  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 130ms ease, background-color 130ms ease;
 }
 
-input[type="range"].apple-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.18);
+input[type="range"].aether-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.2);
+  background: var(--aether-accent);
 }
 
 /* ============================================================================
-   Subtle Vue 3 Transitions
+   Crisp GPU-Friendly Vue 3 Transitions (transform + opacity only)
    ============================================================================ */
 .track-morph-enter-active,
 .track-morph-leave-active {
-  transition:
-    opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 220ms ease, transform 220ms ease;
 }
 
 .track-morph-enter-from {
   opacity: 0;
-  transform: scale(0.97);
+  transform: translateY(3px);
 }
 
 .track-morph-leave-to {
   opacity: 0;
-  transform: scale(1.02);
+  transform: translateY(-3px);
 }
 
 .popover-fade-enter-active,
 .popover-fade-leave-active {
-  transition:
-    opacity 180ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 140ms ease, transform 140ms ease;
 }
 
 .popover-fade-enter-from,
 .popover-fade-leave-to {
   opacity: 0;
-  transform: translateY(-6px) scale(0.97);
+  transform: translateY(-4px);
 }
 
 .mode-fade-enter-active,
 .mode-fade-leave-active {
-  transition: opacity 180ms ease;
+  transition: opacity 150ms ease;
 }
 
 .mode-fade-enter-from,
@@ -200,7 +229,7 @@ input[type="range"].apple-slider::-webkit-slider-thumb:hover {
 
 .modal-backdrop-enter-active,
 .modal-backdrop-leave-active {
-  transition: opacity 220ms ease;
+  transition: opacity 160ms ease;
 }
 
 .modal-backdrop-enter-from,
@@ -210,36 +239,34 @@ input[type="range"].apple-slider::-webkit-slider-thumb:hover {
 
 .modal-backdrop-enter-active .modal-sheet,
 .modal-backdrop-leave-active .modal-sheet {
-  transition:
-    opacity 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: opacity 180ms ease, transform 180ms ease;
 }
 
 .modal-backdrop-enter-from .modal-sheet {
   opacity: 0;
-  transform: scale(0.95) translateY(8px);
+  transform: translateY(6px);
 }
 
 .modal-backdrop-leave-to .modal-sheet {
   opacity: 0;
-  transform: scale(0.97) translateY(4px);
+  transform: translateY(3px);
 }
 
-/* Discreet Scrollbar */
-.glass-scroll::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+/* Discreet Hairline Scrollbar */
+.aether-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
 }
 
-.glass-scroll::-webkit-scrollbar-track {
+.aether-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.glass-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
-  border-radius: 9999px;
+.aether-scroll::-webkit-scrollbar-thumb {
+  background: var(--aether-rule-strong);
+  border-radius: 2px;
 }
 
-.glass-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.24);
+.aether-scroll::-webkit-scrollbar-thumb:hover {
+  background: var(--aether-text-muted);
 }

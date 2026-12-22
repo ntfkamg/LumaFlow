@@ -30,283 +30,269 @@ let latestTelemetry: AudioTelemetry = {
 };
 
 const BIN_COUNT = 64;
+const MAX_DPR = 1.5;
 const smoothed = new Float32Array(BIN_COUNT);
 const peakDecay = new Float32Array(BIN_COUNT);
 const smoothedBands = new Float32Array(4);
+const pointX = new Float32Array(BIN_COUNT);
+const pointY = new Float32Array(BIN_COUNT);
 
-// Smoothly morphed 2-color gradient (1 primary -> 1 secondary)
-const c1 = [56, 189, 248];
-const c2 = [129, 140, 248];
-
-let beatBloom = 0;
+// Smoothly interpolated single curated accent color
+const accent = [56, 189, 248];
+let beatPunch = 0;
 let idlePhase = 0;
 let rafId = 0;
+let currentDpr = 1;
 let resizeObserver: ResizeObserver | null = null;
+
+// Cached CanvasGradient instances to avoid allocating gradients every frame
+let cachedBarGrad: CanvasGradient | null = null;
+let cachedAreaGrad: CanvasGradient | null = null;
+let cachedGradKey = "";
 
 function pushTelemetry(frame: AudioTelemetry) {
   latestTelemetry = frame;
   if (frame.beat) {
-    beatBloom = Math.min(1, beatBloom + 0.45 + frame.beat_intensity * 0.55);
+    beatPunch = Math.min(1, beatPunch + 0.4 + frame.beat_intensity * 0.5);
   }
 }
 
 defineExpose({ pushTelemetry });
 
-function lerpColors() {
-  const a = 0.045;
-  c1[0] += (props.primaryColor.r - c1[0]) * a;
-  c1[1] += (props.primaryColor.g - c1[1]) * a;
-  c1[2] += (props.primaryColor.b - c1[2]) * a;
-
-  c2[0] += (props.secondaryColor.r - c2[0]) * a;
-  c2[1] += (props.secondaryColor.g - c2[1]) * a;
-  c2[2] += (props.secondaryColor.b - c2[2]) * a;
-}
-
-function mixColor(t: number): [number, number, number] {
-  const k = Math.max(0, Math.min(1, t));
-  return [
-    Math.round(c1[0] + (c2[0] - c1[0]) * k),
-    Math.round(c1[1] + (c2[1] - c1[1]) * k),
-    Math.round(c1[2] + (c2[2] - c1[2]) * k),
-  ];
-}
-
-function traceSmoothCurve(
-  ctx: CanvasRenderingContext2D,
-  points: Array<{ x: number; y: number }>
-) {
-  ctx.moveTo(points[0].x, points[0].y);
-  for (let i = 1; i < points.length - 1; i++) {
-    const midX = (points[i].x + points[i + 1].x) * 0.5;
-    const midY = (points[i].y + points[i + 1].y) * 0.5;
-    ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
-  }
-  const last = points[points.length - 1];
-  ctx.lineTo(last.x, last.y);
-}
-
 function resizeCanvas() {
   const canvas = canvasEl.value;
   if (!canvas) return;
   const rect = canvas.getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(1, Math.floor(rect.width * dpr));
-  const h = Math.max(1, Math.floor(rect.height * dpr));
+  currentDpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  const w = Math.max(1, Math.floor(rect.width * currentDpr));
+  const h = Math.max(1, Math.floor(rect.height * currentDpr));
   if (canvas.width !== w || canvas.height !== h) {
     canvas.width = w;
     canvas.height = h;
+    cachedGradKey = "";
   }
 }
 
+function getGradients(
+  ctx: CanvasRenderingContext2D,
+  topPad: number,
+  baselineY: number,
+  r: number,
+  g: number,
+  b: number
+): { bar: CanvasGradient; area: CanvasGradient } {
+  // Quantize RGB slightly (step 4) so steady playback reuses cached GPU gradients
+  const qr = r & ~3;
+  const qg = g & ~3;
+  const qb = b & ~3;
+  const key = `${topPad | 0}:${baselineY | 0}:${qr},${qg},${qb}`;
+
+  if (key !== cachedGradKey || !cachedBarGrad || !cachedAreaGrad) {
+    const bar = ctx.createLinearGradient(0, topPad, 0, baselineY);
+    bar.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.92)`);
+    bar.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, 0.42)`);
+    bar.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.08)`);
+
+    const area = ctx.createLinearGradient(0, topPad, 0, baselineY);
+    area.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0.14)`);
+    area.addColorStop(1, "rgba(8, 9, 12, 0)");
+
+    cachedBarGrad = bar;
+    cachedAreaGrad = area;
+    cachedGradKey = key;
+  }
+
+  return { bar: cachedBarGrad, area: cachedAreaGrad };
+}
+
 function renderLoop() {
+  rafId = 0;
+  if (document.hidden) {
+    return;
+  }
+
   const canvas = canvasEl.value;
   if (canvas) {
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { alpha: true });
     if (ctx) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const width = canvas.width / dpr;
-      const height = canvas.height / dpr;
+      const width = canvas.width / currentDpr;
+      const height = canvas.height / currentDpr;
 
-      lerpColors();
-      const dropBoost = props.songPhase === "drop" ? 0.35 : 0.0;
-      beatBloom = Math.max(dropBoost, beatBloom * 0.89 - 0.008);
-      idlePhase = (idlePhase + 0.018) % (Math.PI * 2);
+      // Smooth curated accent transition
+      accent[0] += (props.primaryColor.r - accent[0]) * 0.06;
+      accent[1] += (props.primaryColor.g - accent[1]) * 0.06;
+      accent[2] += (props.primaryColor.b - accent[2]) * 0.06;
+
+      const dropFloor = props.songPhase === "drop" ? 0.28 : 0.0;
+      beatPunch = Math.max(dropFloor, beatPunch * 0.88 - 0.01);
+      idlePhase = (idlePhase + 0.014) % (Math.PI * 2);
 
       ctx.save();
-      ctx.scale(dpr, dpr);
+      ctx.scale(currentDpr, currentDpr);
       ctx.clearRect(0, 0, width, height);
 
-      const padX = 12;
+      const padLeft = 2;
+      const padRight = 32;
       const topPad = 24;
-      const footerH = 30;
-      const baselineY = Math.max(topPad + 48, height - footerH - 12);
+      const footerH = 38;
+      const baselineY = Math.max(topPad + 56, height - footerH - 12);
       const maxH = baselineY - topPad;
-      const usableW = Math.max(10, width - padX * 2);
+      const usableW = Math.max(16, width - padLeft - padRight);
 
+      const r = Math.round(accent[0]);
+      const g = Math.round(accent[1]);
+      const b = Math.round(accent[2]);
+      const { bar: barGrad, area: areaGrad } = getGradients(ctx, topPad, baselineY, r, g, b);
+
+      // 1. Precision instrument horizontal reference hairlines (-6, -12, -24 dB)
+      const gridLevels = [
+        { frac: 0.25, label: "-24" },
+        { frac: 0.50, label: "-12" },
+        { frac: 0.75, label: "-6" },
+      ];
+      ctx.font = '400 9px "JetBrains Mono", monospace';
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.055)";
+      ctx.lineWidth = 1;
+
+      for (const gl of gridLevels) {
+        const gy = Math.round(baselineY - maxH * gl.frac) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(padLeft, gy);
+        ctx.lineTo(padLeft + usableW, gy);
+        ctx.stroke();
+
+        ctx.fillStyle = "rgba(154, 157, 166, 0.42)";
+        ctx.fillText(gl.label, width - 2, gy);
+      }
+
+      // 2. Update smoothed FFT bins + peak-hold ticks
       const bins = latestTelemetry.spectrum;
-      const points: Array<{ x: number; y: number }> = [];
+      const isBassOnly = props.activeMode === "bass_only";
+      const stepX = usableW / (BIN_COUNT - 1);
+      const barW = Math.max(1.5, Math.min(3.0, stepX * 0.38));
 
-      // Update smoothed curve + peak-decay trails
       for (let i = 0; i < BIN_COUNT; i++) {
         const raw = bins[i] ?? 0;
         const idle =
           latestTelemetry.rms < 0.008
-            ? 0.025 + 0.014 * Math.sin(idlePhase + i * 0.16)
+            ? 0.018 + 0.009 * Math.sin(idlePhase + i * 0.14)
             : 0;
-        const isBassRegion = i < 16;
-        const modeScale = props.activeMode === "bass_only" && !isBassRegion ? 0.16 : 1.0;
-        const target = Math.max(raw * modeScale, idle);
+        const activeBin = !isBassOnly || i < 16;
+        const target = Math.max(raw * (activeBin ? 1.0 : 0.14), idle);
 
         const prev = smoothed[i];
-        const next = target > prev ? prev + (target - prev) * 0.48 : prev + (target - prev) * 0.15;
+        const next = target > prev ? prev + (target - prev) * 0.50 : prev + (target - prev) * 0.16;
         smoothed[i] = next;
 
         if (next > peakDecay[i]) {
           peakDecay[i] = next;
         } else {
-          peakDecay[i] = Math.max(next, peakDecay[i] - 0.0072);
+          peakDecay[i] = Math.max(next, peakDecay[i] - 0.0068);
         }
 
-        const t = i / (BIN_COUNT - 1);
-        const x = padX + t * usableW;
-        const y = baselineY - Math.max(2, next * maxH);
-        points.push({ x, y });
+        const x = padLeft + i * stepX;
+        const y = baselineY - Math.max(1.5, next * maxH);
+        pointX[i] = x;
+        pointY[i] = y;
       }
 
-      const [pr, pg, pb] = [Math.round(c1[0]), Math.round(c1[1]), Math.round(c1[2])];
-      const [sr, sg, sb] = [Math.round(c2[0]), Math.round(c2[1]), Math.round(c2[2])];
-
-      // 1. Subtle Beat Bloom radial mist radiating from the bass horizon
-      const mistAlpha = Math.min(0.26, 0.05 + beatBloom * 0.16 + latestTelemetry.rms * 0.09);
-      if (mistAlpha > 0.02) {
-        const mist = ctx.createRadialGradient(
-          width * 0.34,
-          baselineY,
-          10,
-          width * 0.45,
-          baselineY,
-          width * 0.58
-        );
-        mist.addColorStop(0, `rgba(${pr}, ${pg}, ${pb}, ${mistAlpha})`);
-        mist.addColorStop(0.55, `rgba(${sr}, ${sg}, ${sb}, ${mistAlpha * 0.45})`);
-        mist.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = mist;
-        ctx.fillRect(0, topPad, width, baselineY - topPad);
-      }
-
-      // 2. Thin Semi-Transparent Peak-Decay Columns behind the curve
-      ctx.lineCap = "round";
-      for (let i = 0; i < BIN_COUNT; i++) {
-        const pt = points[i];
-        const peakY = baselineY - Math.max(2, peakDecay[i] * maxH);
-        const [r, g, b] = mixColor(i / (BIN_COUNT - 1));
-        const isBassRegion = i < 16;
-        const dim = props.activeMode === "bass_only" && !isBassRegion ? 0.18 : 1.0;
-
-        // Translucent peak-decay trail bar (2px slim editorial column)
-        const colGrad = ctx.createLinearGradient(pt.x, peakY, pt.x, baselineY);
-        colGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${0.26 * dim})`);
-        colGrad.addColorStop(0.65, `rgba(${r}, ${g}, ${b}, ${0.09 * dim})`);
-        colGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0.01)`);
-
-        ctx.strokeStyle = colGrad;
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(pt.x, peakY);
-        ctx.lineTo(pt.x, baselineY);
-        ctx.stroke();
-
-        // Crisp floating micro-peak cap above the curve
-        if (peakDecay[i] > smoothed[i] + 0.025 && peakDecay[i] > 0.08) {
-          ctx.fillStyle = `rgba(255, 255, 255, ${0.42 * dim})`;
-          ctx.fillRect(pt.x - 1, peakY - 1, 2, 1.5);
-        }
-      }
-
-      // 3. Rich Multi-Layered Vertical Gradient Fill under the main Bezier curve
-      if (points.length > 2) {
-        ctx.beginPath();
-        ctx.moveTo(points[0].x, baselineY);
-        ctx.lineTo(points[0].x, points[0].y);
-        for (let i = 1; i < points.length - 1; i++) {
-          const midX = (points[i].x + points[i + 1].x) * 0.5;
-          const midY = (points[i].y + points[i + 1].y) * 0.5;
-          ctx.quadraticCurveTo(points[i].x, points[i].y, midX, midY);
-        }
-        const last = points[points.length - 1];
-        ctx.lineTo(last.x, last.y);
-        ctx.lineTo(last.x, baselineY);
-        ctx.closePath();
-
-        const [mr, mg, mb] = mixColor(0.45);
-        const areaGrad = ctx.createLinearGradient(0, topPad, 0, baselineY);
-        areaGrad.addColorStop(0, `rgba(${pr}, ${pg}, ${pb}, ${0.38 + beatBloom * 0.14})`);
-        areaGrad.addColorStop(0.38, `rgba(${mr}, ${mg}, ${mb}, ${0.20 + beatBloom * 0.08})`);
-        areaGrad.addColorStop(0.78, `rgba(${sr}, ${sg}, ${sb}, 0.06)`);
-        areaGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-        ctx.fillStyle = areaGrad;
-        ctx.fill();
-      }
-
-      // 4. Optical / Neon Wide Soft Halo Stroke underneath main curve (expands on Beat Bloom)
-      if (points.length > 2) {
-        const strokeGrad = ctx.createLinearGradient(padX, 0, width - padX, 0);
-        strokeGrad.addColorStop(0, `rgba(${pr}, ${pg}, ${pb}, 0.96)`);
-        strokeGrad.addColorStop(0.5, "rgba(255, 255, 255, 0.92)");
-        strokeGrad.addColorStop(1, `rgba(${sr}, ${sg}, ${sb}, 0.96)`);
-
-        // Soft wide outer optical bloom
-        ctx.save();
-        ctx.beginPath();
-        traceSmoothCurve(ctx, points);
-        ctx.strokeStyle = strokeGrad;
-        ctx.globalAlpha = 0.24 + beatBloom * 0.24;
-        ctx.lineWidth = 5.5 + beatBloom * 4.5;
-        ctx.filter = "blur(5px)";
-        ctx.stroke();
-        ctx.restore();
-
-        // Crisp luminous foreground curve with reactive neon shadowBlur
-        ctx.save();
-        ctx.beginPath();
-        traceSmoothCurve(ctx, points);
-        ctx.strokeStyle = strokeGrad;
-        ctx.lineWidth = 1.9 + beatBloom * 0.55;
-        ctx.shadowColor = `rgba(${pr}, ${pg}, ${pb}, ${0.55 + beatBloom * 0.35})`;
-        ctx.shadowBlur = 12 + beatBloom * 16;
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Subtle luminous horizon hairline
-      const lineGrad = ctx.createLinearGradient(padX, baselineY, width - padX, baselineY);
-      lineGrad.addColorStop(0, `rgba(${pr}, ${pg}, ${pb}, ${0.06 + beatBloom * 0.22})`);
-      lineGrad.addColorStop(0.5, `rgba(255, 255, 255, ${0.10 + beatBloom * 0.14})`);
-      lineGrad.addColorStop(1, `rgba(${sr}, ${sg}, ${sb}, ${0.06 + beatBloom * 0.16})`);
-      ctx.strokeStyle = lineGrad;
-      ctx.lineWidth = 1;
+      // 3. Subtle matte area fill under the crisp envelope (zero blur/shadow)
       ctx.beginPath();
-      ctx.moveTo(padX, baselineY + 0.5);
-      ctx.lineTo(width - padX, baselineY + 0.5);
+      ctx.moveTo(pointX[0], baselineY);
+      for (let i = 0; i < BIN_COUNT; i++) {
+        ctx.lineTo(pointX[i], pointY[i]);
+      }
+      ctx.lineTo(pointX[BIN_COUNT - 1], baselineY);
+      ctx.closePath();
+      ctx.fillStyle = areaGrad;
+      ctx.fill();
+
+      // 4. Crisp precision instrument bars (shared gradient, ZERO shadowBlur / ctx.filter!)
+      ctx.fillStyle = barGrad;
+      for (let i = 0; i < BIN_COUNT; i++) {
+        const activeBin = !isBassOnly || i < 16;
+        if (!activeBin) continue;
+        const h = Math.max(1.5, smoothed[i] * maxH);
+        ctx.fillRect(pointX[i] - barW * 0.5, baselineY - h, barW, h);
+      }
+
+      // Muted non-bass bars when Bass Only is active
+      if (isBassOnly) {
+        ctx.fillStyle = "rgba(154, 157, 166, 0.18)";
+        for (let i = 16; i < BIN_COUNT; i++) {
+          const h = Math.max(1.5, smoothed[i] * maxH);
+          ctx.fillRect(pointX[i] - barW * 0.5, baselineY - h, barW, h);
+        }
+      }
+
+      // 5. Crisp off-white peak-hold hairlines (#f4f3ef)
+      ctx.fillStyle = "rgba(244, 243, 239, 0.62)";
+      for (let i = 0; i < BIN_COUNT; i++) {
+        if (peakDecay[i] > smoothed[i] + 0.02 && peakDecay[i] > 0.06) {
+          const py = baselineY - peakDecay[i] * maxH;
+          ctx.fillRect(pointX[i] - barW * 0.5, py - 1.5, barW, 1.5);
+        }
+      }
+
+      // 6. Precision 1.25px envelope hairline stroke (ZERO shadowBlur!)
+      ctx.beginPath();
+      ctx.moveTo(pointX[0], pointY[0]);
+      for (let i = 1; i < BIN_COUNT; i++) {
+        ctx.lineTo(pointX[i], pointY[i]);
+      }
+      ctx.strokeStyle = `rgba(244, 243, 239, ${0.58 + beatPunch * 0.28})`;
+      ctx.lineWidth = 1.25;
       ctx.stroke();
 
-      // 5. Minimalist 4-Band Meters with Beat Bloom illumination on SUB & BASS
-      const labels = ["SUB", "BASS", "MID", "HIGH"];
-      const gap = 16;
-      const cellW = (usableW - gap * 3) / 4;
-      const yBase = height - footerH + 10;
+      // Crisp 1px baseline hairline
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padLeft, Math.round(baselineY) + 0.5);
+      ctx.lineTo(padLeft + usableW, Math.round(baselineY) + 0.5);
+      ctx.stroke();
 
-      ctx.font = '500 9.5px "JetBrains Mono", "Inter", monospace';
+      // 7. Editorial 4-Band Precision Readouts (SUB / BASS / MID / HIGH) with tabular-nums
+      const labels = ["SUB", "BASS", "MID", "HIGH"];
+      const gap = 18;
+      const cellW = (usableW - gap * 3) / 4;
+      const labelY = height - footerH + 14;
+      const meterY = labelY + 11;
+
+      ctx.font = '500 9.5px "JetBrains Mono", monospace';
       ctx.textBaseline = "middle";
 
-      for (let b = 0; b < 4; b++) {
-        const raw = latestTelemetry.bands[b] ?? 0;
-        smoothedBands[b] += (raw - smoothedBands[b]) * (raw > smoothedBands[b] ? 0.48 : 0.16);
-        const val = smoothedBands[b];
-        const bx = padX + b * (cellW + gap);
-        const active = props.activeMode !== "bass_only" || b < 2;
-        const [r, g, bCol] = mixColor(b / 3);
-        const isLowEnd = b < 2;
-        const lowBloom = isLowEnd ? beatBloom : beatBloom * 0.25;
+      for (let idx = 0; idx < 4; idx++) {
+        const raw = latestTelemetry.bands[idx] ?? 0;
+        smoothedBands[idx] +=
+          (raw - smoothedBands[idx]) * (raw > smoothedBands[idx] ? 0.5 : 0.16);
+        const val = smoothedBands[idx];
+        const bx = padLeft + idx * (cellW + gap);
+        const active = !isBassOnly || idx < 2;
 
-        ctx.fillStyle = active
-          ? `rgba(255, 255, 255, ${0.46 + lowBloom * 0.36})`
-          : "rgba(255, 255, 255, 0.18)";
-        ctx.fillText(labels[b], bx, yBase);
+        ctx.textAlign = "left";
+        ctx.fillStyle = active ? "rgba(244, 243, 239, 0.64)" : "rgba(94, 98, 110, 0.45)";
+        ctx.fillText(labels[idx], bx, labelY);
 
-        const barY = yBase + 9;
+        ctx.textAlign = "right";
+        ctx.fillStyle = active ? "rgba(154, 157, 166, 0.72)" : "rgba(94, 98, 110, 0.35)";
+        ctx.fillText(`${Math.round(val * 100)}%`, bx + cellW, labelY);
+
+        // 2px hairline track + crisp fill (zero shadowBlur)
         ctx.fillStyle = "rgba(255, 255, 255, 0.08)";
-        ctx.fillRect(bx, barY, cellW, 2.5);
+        ctx.fillRect(bx, meterY, cellW, 2);
 
-        ctx.save();
-        if (isLowEnd && lowBloom > 0.15 && active) {
-          ctx.shadowColor = `rgba(${r}, ${g}, ${bCol}, ${0.65 * lowBloom})`;
-          ctx.shadowBlur = 10 * lowBloom;
+        const fillW = Math.max(0, cellW * val);
+        if (fillW > 0.5) {
+          ctx.fillStyle = active
+            ? idx < 2
+              ? `rgba(${r}, ${g}, ${b}, ${0.85 + beatPunch * 0.15})`
+              : "rgba(244, 243, 239, 0.78)"
+            : "rgba(154, 157, 166, 0.20)";
+          ctx.fillRect(bx, meterY, fillW, 2);
         }
-        ctx.fillStyle = `rgba(${r}, ${g}, ${bCol}, ${active ? 0.88 + lowBloom * 0.12 : 0.22})`;
-        ctx.fillRect(bx, barY, Math.max(2, cellW * val), 2.5);
-        ctx.restore();
       }
 
       ctx.restore();
@@ -316,17 +302,41 @@ function renderLoop() {
   rafId = requestAnimationFrame(renderLoop);
 }
 
+function startLoop() {
+  if (!rafId && !document.hidden) {
+    rafId = requestAnimationFrame(renderLoop);
+  }
+}
+
+function stopLoop() {
+  if (rafId) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopLoop();
+  } else {
+    resizeCanvas();
+    startLoop();
+  }
+}
+
 onMounted(() => {
   resizeCanvas();
   if (canvasEl.value) {
     resizeObserver = new ResizeObserver(() => resizeCanvas());
     resizeObserver.observe(canvasEl.value);
   }
-  rafId = requestAnimationFrame(renderLoop);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  startLoop();
 });
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId);
+  stopLoop();
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
   resizeObserver?.disconnect();
 });
 </script>

@@ -10,17 +10,11 @@ const props = defineProps<{
 }>();
 
 const shockwaveRef = ref<HTMLElement | null>(null);
-const orb1LayerRef = ref<HTMLElement | null>(null);
-const orb2LayerRef = ref<HTMLElement | null>(null);
+const isHidden = ref(typeof document !== "undefined" ? document.hidden : false);
 
-// Strictly non-reactive smooth pulse envelope for subtle PAAAARTY / Drop orb breathing
-let pulseEnergy = 0;
-let rafId = 0;
-
-function pushBeatPulse(intensity: number) {
-  if (props.activeMood === "party" || props.songPhase === "drop") {
-    pulseEnergy = Math.min(1, pulseEnergy + intensity * 0.65);
-  }
+// No continuous 60 FPS rAF loop or CSS blur filters — pure GPU-composited radial aura.
+function pushBeatPulse(_intensity: number) {
+  // Intentionally lightweight: beat dynamics live in the precision canvas & hardware lights.
 }
 
 function getShockwaveEl(): HTMLElement | null {
@@ -29,80 +23,55 @@ function getShockwaveEl(): HTMLElement | null {
 
 defineExpose({ pushBeatPulse, getShockwaveEl });
 
-const orb1Style = computed(() => {
-  const alpha = props.activeMood === "party" ? 0.38 : props.songPhase === "drop" ? 0.36 : 0.32;
+const auraStyle = computed(() => {
+  // Low-contrast curated aura strictly below 18% opacity so editorial typography stays razor-sharp
+  const peakAlpha =
+    props.activeMood === "party" ? 0.17 : props.songPhase === "drop" ? 0.16 : 0.12;
   return {
-    background: `radial-gradient(circle, ${rgbToCss(props.primaryColor, alpha)} 0%, ${rgbToCss(props.primaryColor, alpha * 0.35)} 44%, ${rgbToCss(props.primaryColor, 0)} 74%)`,
+    background: `radial-gradient(ellipse 68% 62% at 24% 18%, ${rgbToCss(props.primaryColor, peakAlpha)} 0%, ${rgbToCss(props.primaryColor, peakAlpha * 0.35)} 38%, rgba(8, 9, 12, 0) 72%)`,
   };
 });
 
-const orb2Style = computed(() => {
-  const alpha = props.activeMood === "party" ? 0.34 : props.songPhase === "drop" ? 0.32 : 0.28;
+const secondaryAuraStyle = computed(() => {
+  const peakAlpha =
+    props.activeMood === "party" ? 0.11 : props.songPhase === "drop" ? 0.10 : 0.07;
   return {
-    background: `radial-gradient(circle, ${rgbToCss(props.secondaryColor, alpha)} 0%, ${rgbToCss(props.secondaryColor, alpha * 0.32)} 44%, ${rgbToCss(props.secondaryColor, 0)} 74%)`,
+    background: `radial-gradient(ellipse 60% 56% at 82% 84%, ${rgbToCss(props.secondaryColor, peakAlpha)} 0%, ${rgbToCss(props.secondaryColor, peakAlpha * 0.3)} 40%, rgba(8, 9, 12, 0) 70%)`,
   };
 });
 
-function tick() {
-  if (pulseEnergy > 0.002) {
-    pulseEnergy *= 0.90;
-    const scaleBoost = 1 + pulseEnergy * 0.10;
-    const opacityBoost = 1 + pulseEnergy * 0.24;
-    if (orb1LayerRef.value) {
-      orb1LayerRef.value.style.transform = `scale(${scaleBoost.toFixed(4)})`;
-      orb1LayerRef.value.style.opacity = `${Math.min(1.25, opacityBoost).toFixed(3)}`;
-    }
-    if (orb2LayerRef.value) {
-      orb2LayerRef.value.style.transform = `scale(${(1 + pulseEnergy * 0.08).toFixed(4)})`;
-      orb2LayerRef.value.style.opacity = `${Math.min(1.22, opacityBoost).toFixed(3)}`;
-    }
-  } else if (pulseEnergy !== 0) {
-    pulseEnergy = 0;
-    if (orb1LayerRef.value) {
-      orb1LayerRef.value.style.transform = "scale(1)";
-      orb1LayerRef.value.style.opacity = "1";
-    }
-    if (orb2LayerRef.value) {
-      orb2LayerRef.value.style.transform = "scale(1)";
-      orb2LayerRef.value.style.opacity = "1";
-    }
-  }
-  rafId = requestAnimationFrame(tick);
+function handleVisibilityChange() {
+  isHidden.value = document.hidden;
 }
 
 onMounted(() => {
-  rafId = requestAnimationFrame(tick);
+  document.addEventListener("visibilitychange", handleVisibilityChange);
 });
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId);
+  document.removeEventListener("visibilitychange", handleVisibilityChange);
 });
 </script>
 
 <template>
-  <!-- Strictly 2 Clean Vivid Diagonal Orbs (zero muddy overlap, lively glass refraction) -->
+  <!-- GPU-first matte editorial ambient aura: pure radial gradient, ZERO filter: blur(...) -->
   <div class="absolute inset-0 overflow-hidden pointer-events-none z-0">
     <div
-      ref="orb1LayerRef"
-      class="absolute -top-48 -left-32 w-[660px] h-[660px] will-change-transform"
-    >
-      <div class="ambient-orb orb-float-a w-full h-full" :style="orb1Style" />
-    </div>
-
+      class="absolute -inset-8 aether-aura-motion transition-opacity duration-1000"
+      :class="isHidden ? 'aether-aura-paused' : ''"
+      :style="auraStyle"
+    />
     <div
-      ref="orb2LayerRef"
-      class="absolute -bottom-48 -right-32 w-[660px] h-[660px] will-change-transform"
-    >
-      <div class="ambient-orb orb-float-b w-full h-full" :style="orb2Style" />
-    </div>
+      class="absolute inset-0 transition-opacity duration-1000"
+      :style="secondaryAuraStyle"
+    />
 
-    <!-- PAAAARTY Entrance Energy Shockwave Ring -->
+    <!-- Lightweight PAAAARTY Entrance Ring (zero CSS blur filter) -->
     <div
       ref="shockwaveRef"
-      class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[500px] h-[500px] rounded-full opacity-0 pointer-events-none"
+      class="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-[480px] h-[480px] rounded-full opacity-0 pointer-events-none"
       :style="{
-        background: `radial-gradient(circle, transparent 48%, ${rgbToCss(primaryColor, 0.44)} 68%, ${rgbToCss(secondaryColor, 0.30)} 82%, transparent 100%)`,
-        filter: 'blur(26px)',
+        background: `radial-gradient(circle, transparent 58%, ${rgbToCss(primaryColor, 0.24)} 69%, transparent 74%)`,
       }"
     />
   </div>

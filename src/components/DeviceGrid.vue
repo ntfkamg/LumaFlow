@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { Plus } from "lucide-vue-next";
 import DeviceCard from "./DeviceCard.vue";
+import { useI18n } from "../i18n/useI18n";
 import type {
   DeviceConfig,
   DeviceRuntimeStatus,
   LightMode,
   RgbColor,
 } from "../types/lumaflow";
+
+const { t } = useI18n();
 
 defineProps<{
   devices: DeviceConfig[];
@@ -28,52 +31,51 @@ const emit = defineEmits<{
 
 <template>
   <section class="flex flex-col gap-4">
-    <div class="flex items-center justify-between px-1">
-      <div class="flex items-center gap-2.5">
-        <h2 class="font-display text-sm font-bold tracking-tight text-white/85">
-          Světla a zóny
-        </h2>
-        <span class="font-mono-tech text-xs text-white/35">{{ devices.length }}</span>
+    <div class="flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <h2 class="aether-kicker">{{ t("devices.title") }}</h2>
+        <span class="font-mono-tech text-[11px] text-[var(--aether-text-muted)]">
+          {{ String(devices.length).padStart(2, "0") }}
+        </span>
       </div>
 
       <button
         type="button"
         @click="emit('add')"
-        class="font-ui glass-control rounded-full px-4 py-2 text-xs font-medium text-white/90 flex items-center gap-1.5 cursor-pointer"
+        class="font-ui aether-control px-3.5 py-1.5 text-[11.5px] font-medium flex items-center gap-1.5 cursor-pointer"
       >
-        <Plus class="w-3.5 h-3.5" :stroke-width="1.6" />
-        <span>Přidat světlo</span>
+        <Plus class="w-3.5 h-3.5" :stroke-width="1.5" />
+        <span>{{ t("devices.add") }}</span>
       </button>
     </div>
 
-    <!-- Minimal Editorial Empty State -->
+    <!-- Matte Editorial Empty State -->
     <div
       v-if="devices.length === 0"
-      class="party-stagger-item glass-panel rounded-[20px] px-7 py-8 flex flex-col sm:flex-row items-center justify-between gap-4"
+      class="party-stagger-item aether-panel px-7 py-8 flex flex-col sm:flex-row items-center justify-between gap-4"
     >
       <div>
-        <h3 class="font-display text-base font-bold text-white/90">
-          Zatím nemáte přidaná žádná světla
+        <h3 class="aether-headline text-[17px] font-bold">
+          {{ t("devices.emptyTitle") }}
         </h3>
-        <p class="font-ui text-xs text-white/45 mt-1">
-          Připojte WLED / Gledopto (DDP UDP 4048), Philips Hue Entertainment v2 (DTLS), Aqara
-          (Home Assistant WS), HyperX Alloy Origins nebo Trust GXT 160 Ture (USB HID).
+        <p class="font-ui text-xs text-[var(--aether-text-secondary)] mt-1.5">
+          {{ t("devices.emptyDesc") }}
         </p>
       </div>
       <button
         type="button"
         @click="emit('add')"
-        class="font-ui bg-white text-zinc-950 rounded-full px-5 py-2.5 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 active:scale-95 transition shrink-0 cursor-pointer"
+        class="font-ui bg-[var(--aether-text-primary)] text-[var(--aether-bg)] rounded-[4px] px-4 py-2 text-xs font-semibold flex items-center gap-1.5 hover:opacity-90 transition shrink-0 cursor-pointer"
       >
         <Plus class="w-3.5 h-3.5" :stroke-width="1.75" />
-        <span>Přidat první zařízení</span>
+        <span>{{ t("devices.addFirst") }}</span>
       </button>
     </div>
 
-    <!-- Auto-Fit Full-Width Grid (2 cards = 50/50, 3+ cards = 3 cols, zero empty right gap) -->
+    <!-- Balanced Matte Editorial Module Grid -->
     <div
       v-else
-      class="grid gap-5 [grid-template-columns:repeat(auto-fit,minmax(340px,1fr))]"
+      class="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(340px,1fr))]"
     >
       <DeviceCard
         v-for="device in devices"
