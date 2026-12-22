@@ -1,0 +1,796 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#08090c" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>LumaFlow Remote</title>
+  <style>
+    :root {
+      --bg: #08090c;
+      --surface-1: #0f1117;
+      --surface-2: #151821;
+      --rule: rgba(255, 255, 255, 0.09);
+      --rule-strong: rgba(255, 255, 255, 0.2);
+      --text-primary: #f4f3ef;
+      --text-secondary: #9a9da6;
+      --text-muted: #5e626e;
+      --accent: #38bdf8;
+      --radius-sm: 2px;
+      --radius-md: 4px;
+      --radius-lg: 6px;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      background: var(--bg);
+      color: var(--text-primary);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      padding: max(16px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom)) 16px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .shell {
+      width: 100%;
+      max-width: 440px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .kicker {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: var(--text-muted);
+    }
+
+    .mono {
+      font-family: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .panel {
+      background: var(--surface-1);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      position: relative;
+    }
+
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--rule);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--accent);
+      flex-shrink: 0;
+    }
+
+    .dot.live {
+      background: #34d399;
+    }
+
+    .dot.offline {
+      background: var(--text-muted);
+    }
+
+    .brand-title {
+      font-size: 14px;
+      font-weight: 800;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+    }
+
+    .ghost-btn {
+      background: transparent;
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      color: var(--text-secondary);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 6px 10px;
+      cursor: pointer;
+    }
+
+    .ghost-btn:active {
+      background: var(--surface-2);
+      color: var(--text-primary);
+    }
+
+    /* PIN Auth View */
+    .auth-card {
+      margin-top: 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .auth-title {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .auth-sub {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+      line-height: 1.45;
+    }
+
+    .pin-input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--rule-strong);
+      border-radius: var(--radius-md);
+      color: var(--text-primary);
+      font-size: 26px;
+      letter-spacing: 0.28em;
+      text-align: center;
+      padding: 14px 12px;
+      outline: none;
+    }
+
+    .pin-input:focus {
+      border-color: var(--text-primary);
+    }
+
+    .primary-btn {
+      width: 100%;
+      background: var(--text-primary);
+      color: var(--bg);
+      border: 1px solid var(--text-primary);
+      border-radius: var(--radius-md);
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 14px 16px;
+      cursor: pointer;
+    }
+
+    .primary-btn:active {
+      opacity: 0.85;
+    }
+
+    .error-msg {
+      font-size: 12px;
+      color: #fda4af;
+      min-height: 16px;
+    }
+
+    /* Now Playing Card */
+    .accent-bar {
+      position: absolute;
+      top: 0;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--accent);
+    }
+
+    .np-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .phase-badge {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      padding: 3px 7px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--rule-strong);
+      color: var(--text-primary);
+      background: var(--surface-2);
+    }
+
+    .phase-badge.drop {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .track-title {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .track-artist {
+      margin: 4px 0 0 0;
+      font-size: 13px;
+      color: var(--text-secondary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Master Sync Button */
+    .sync-btn {
+      width: 100%;
+      border-radius: var(--radius-md);
+      padding: 18px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .sync-btn.on {
+      background: var(--text-primary);
+      color: var(--bg);
+      border: 1px solid var(--text-primary);
+    }
+
+    .sync-btn.off {
+      background: var(--surface-1);
+      color: var(--text-secondary);
+      border: 1px solid var(--rule-strong);
+    }
+
+    .sync-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: var(--radius-sm);
+      border: 1px solid currentColor;
+      opacity: 0.85;
+    }
+
+    /* Mode Preset Toggle (Standard vs PAAAARTY) */
+    .preset-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+
+    .preset-btn {
+      background: var(--surface-1);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      color: var(--text-secondary);
+      padding: 14px 12px;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    .preset-btn .label {
+      font-size: 14px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+    }
+
+    .preset-btn .hint {
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .preset-btn.active {
+      background: var(--surface-2);
+      border-color: var(--text-primary);
+      color: var(--text-primary);
+    }
+
+    .preset-btn.party.active {
+      border-color: var(--accent);
+      color: var(--text-primary);
+    }
+
+    /* Chip Grids for Effects & Moods */
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .chip-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 8px;
+    }
+
+    .chip-grid.three {
+      grid-template-columns: repeat(3, 1fr);
+    }
+
+    .chip {
+      background: var(--bg);
+      border: 1px solid var(--rule);
+      border-radius: var(--radius-md);
+      color: var(--text-secondary);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 10px 8px;
+      text-align: center;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chip.active {
+      background: var(--text-primary);
+      color: var(--bg);
+      border-color: var(--text-primary);
+      font-weight: 700;
+    }
+
+    /* Brightness Slider */
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      appearance: none;
+      flex: 1;
+      height: 4px;
+      background: var(--rule-strong);
+      border-radius: 2px;
+      outline: none;
+    }
+
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 20px;
+      height: 20px;
+      border-radius: 2px;
+      background: var(--text-primary);
+      border: 1px solid var(--bg);
+      cursor: pointer;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <span id="connDot" class="dot offline"></span>
+        <span class="brand-title">LumaFlow</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span id="connLabel" class="kicker">LAN</span>
+        <button id="logoutBtn" type="button" class="ghost-btn hidden">Lock</button>
+      </div>
+    </header>
+
+    <!-- PIN Login View -->
+    <section id="authView" class="panel auth-card">
+      <span class="kicker">Local Access</span>
+      <h1 class="auth-title">Enter PIN</h1>
+      <p class="auth-sub">Enter the 4–8 digit PIN displayed in LumaFlow desktop settings.</p>
+      <form id="authForm" style="display:flex;flex-direction:column;gap:12px;">
+        <input
+          id="pinInput"
+          class="pin-input mono"
+          type="password"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          minlength="4"
+          maxlength="8"
+          autocomplete="one-time-code"
+          placeholder="••••••"
+          required
+        />
+        <button type="submit" class="primary-btn">Connect</button>
+        <div id="authError" class="error-msg"></div>
+      </form>
+    </section>
+
+    <!-- Main Control View -->
+    <main id="controlView" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- Now Playing -->
+      <section class="panel" style="overflow:hidden;">
+        <div id="accentBar" class="accent-bar"></div>
+        <div class="np-top">
+          <span id="playState" class="kicker">Now Playing</span>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span id="bpmLabel" class="mono" style="font-size:11px;color:var(--text-secondary);">-- BPM</span>
+            <span id="phaseBadge" class="phase-badge mono">VERSE</span>
+          </div>
+        </div>
+        <h2 id="trackTitle" class="track-title">Nothing Playing</h2>
+        <p id="trackArtist" class="track-artist">Waiting for Spotify or system audio</p>
+      </section>
+
+      <!-- Master Sync Toggle -->
+      <button id="syncBtn" type="button" class="sync-btn off">
+        <span>Lighting Sync</span>
+        <span id="syncPill" class="sync-pill mono">IDLE / OFF</span>
+      </button>
+
+      <!-- Standard vs PAAAARTY -->
+      <div class="preset-grid">
+        <button id="presetStandard" type="button" class="preset-btn">
+          <span class="label">Standard</span>
+          <span class="hint">Auto AI &amp; adaptive</span>
+        </button>
+        <button id="presetParty" type="button" class="preset-btn party">
+          <span class="label">PAAAARTY</span>
+          <span class="hint">Concert stage rig</span>
+        </button>
+      </div>
+
+      <!-- Brightness -->
+      <section class="panel">
+        <div class="section-head">
+          <span class="kicker">Brightness</span>
+          <span id="brightnessVal" class="mono" style="font-size:12px;color:var(--text-primary);">85%</span>
+        </div>
+        <div class="slider-row">
+          <input id="brightnessSlider" type="range" min="5" max="100" step="1" value="85" />
+        </div>
+      </section>
+
+      <!-- Effect Style -->
+      <section class="panel">
+        <div class="section-head">
+          <span class="kicker">Effect Style</span>
+        </div>
+        <div id="effectGrid" class="chip-grid"></div>
+      </section>
+
+      <!-- Mood Override -->
+      <section class="panel">
+        <div class="section-head">
+          <span class="kicker">Mood</span>
+          <span id="activeMoodLabel" class="mono" style="font-size:11px;color:var(--text-secondary);">CHILL</span>
+        </div>
+        <div id="moodGrid" class="chip-grid three"></div>
+      </section>
+    </main>
+  </div>
+
+  <script>
+    (function () {
+      const TOKEN_KEY = "lumaflow_remote_token";
+      const EFFECTS = [
+        { id: "auto", label: "Auto" },
+        { id: "magnitude", label: "Magnitude" },
+        { id: "frequency_bands", label: "Freq Bands" },
+        { id: "energy", label: "Energy" },
+        { id: "beat_pulse", label: "Beat Pulse" },
+        { id: "wavelength", label: "Wavelength" },
+        { id: "kinetic_wave", label: "Kinetic Wave" }
+      ];
+      const MOODS = [
+        { id: null, label: "Auto AI" },
+        { id: "chill", label: "Chill" },
+        { id: "wild", label: "Wild" },
+        { id: "party", label: "PAAAARTY" },
+        { id: "euphoric", label: "Euphoric" },
+        { id: "dark", label: "Dark" },
+        { id: "energetic", label: "Energetic" },
+        { id: "aggressive", label: "Aggressive" },
+        { id: "focus", label: "Focus" }
+      ];
+
+      let token = localStorage.getItem(TOKEN_KEY) || "";
+      let state = null;
+      let ws = null;
+      let reconnectTimer = null;
+      let brightnessTimer = null;
+      let draggingBrightness = false;
+
+      const $ = (id) => document.getElementById(id);
+      const authView = $("authView");
+      const controlView = $("controlView");
+      const authForm = $("authForm");
+      const pinInput = $("pinInput");
+      const authError = $("authError");
+      const connDot = $("connDot");
+      const connLabel = $("connLabel");
+      const logoutBtn = $("logoutBtn");
+
+      const effectGrid = $("effectGrid");
+      const moodGrid = $("moodGrid");
+
+      EFFECTS.forEach((ef) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip";
+        btn.dataset.effect = ef.id;
+        btn.textContent = ef.label;
+        btn.addEventListener("click", () => sendControl({ effect_style: ef.id }));
+        effectGrid.appendChild(btn);
+      });
+
+      MOODS.forEach((m) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "chip";
+        btn.dataset.mood = m.id === null ? "auto" : m.id;
+        btn.textContent = m.label;
+        btn.addEventListener("click", () => sendControl({ mood_override: m.id }));
+        moodGrid.appendChild(btn);
+      });
+
+      function setConn(online, label) {
+        connDot.className = "dot " + (online ? "live" : "offline");
+        connLabel.textContent = label;
+      }
+
+      function showAuth(msg) {
+        clearReconnect();
+        if (ws) {
+          try { ws.close(); } catch (_) {}
+          ws = null;
+        }
+        token = "";
+        localStorage.removeItem(TOKEN_KEY);
+        authView.classList.remove("hidden");
+        controlView.classList.add("hidden");
+        logoutBtn.classList.add("hidden");
+        setConn(false, "LOCKED");
+        authError.textContent = msg || "";
+        pinInput.value = "";
+        setTimeout(() => pinInput.focus(), 50);
+      }
+
+      function showControl() {
+        authView.classList.add("hidden");
+        controlView.classList.remove("hidden");
+        logoutBtn.classList.remove("hidden");
+      }
+
+      function clearReconnect() {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+      }
+
+      function formatPhase(phase) {
+        switch (phase) {
+          case "build_up": return "BUILD-UP";
+          default: return String(phase || "verse").toUpperCase();
+        }
+      }
+
+      function renderState(s) {
+        state = s;
+        if (s.accent_hex) {
+          document.documentElement.style.setProperty("--accent", s.accent_hex);
+        }
+
+        const np = s.now_playing || {};
+        $("playState").textContent = np.is_playing ? "NOW PLAYING" : (np.has_session ? "PAUSED" : "SMTC READY");
+        $("trackTitle").textContent = np.title || "Nothing Playing";
+        $("trackArtist").textContent = np.artist || "Waiting for Spotify or system audio";
+        $("bpmLabel").textContent = np.bpm > 10 ? Math.round(np.bpm) + " BPM" : "-- BPM";
+
+        const phaseBadge = $("phaseBadge");
+        phaseBadge.textContent = formatPhase(np.song_phase);
+        phaseBadge.className = "phase-badge mono" + (np.song_phase === "drop" ? " drop" : "");
+
+        const syncBtn = $("syncBtn");
+        syncBtn.className = "sync-btn " + (s.sync_enabled ? "on" : "off");
+        $("syncPill").textContent = s.sync_enabled ? "SYNC ON" : "IDLE / OFF";
+
+        const isParty = s.mood_override === "party" || s.global_mode === "party";
+        $("presetParty").className = "preset-btn party" + (isParty ? " active" : "");
+        $("presetStandard").className = "preset-btn" + (!isParty ? " active" : "");
+
+        const pct = Math.round((s.global_brightness ?? 0.85) * 100);
+        if (!draggingBrightness) {
+          $("brightnessSlider").value = String(pct);
+          $("brightnessVal").textContent = pct + "%";
+        }
+
+        effectGrid.querySelectorAll(".chip").forEach((el) => {
+          el.classList.toggle("active", el.dataset.effect === s.effect_style);
+        });
+
+        const overrideKey = s.mood_override === null || s.mood_override === undefined ? "auto" : s.mood_override;
+        moodGrid.querySelectorAll(".chip").forEach((el) => {
+          el.classList.toggle("active", el.dataset.mood === overrideKey);
+        });
+        $("activeMoodLabel").textContent = String(s.active_mood || "chill").toUpperCase();
+      }
+
+      async function fetchState() {
+        const res = await fetch("/api/state", {
+          headers: { "X-Luma-Token": token }
+        });
+        if (res.status === 401) {
+          showAuth("PIN expired or changed. Please enter PIN again.");
+          return false;
+        }
+        if (!res.ok) return false;
+        const data = await res.json();
+        renderState(data);
+        return true;
+      }
+
+      async function sendControl(patch) {
+        if (!token) return;
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(patch));
+          return;
+        }
+        try {
+          const res = await fetch("/api/control", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Luma-Token": token
+            },
+            body: JSON.stringify(patch)
+          });
+          if (res.status === 401) {
+            showAuth("PIN changed. Please sign in again.");
+            return;
+          }
+          if (res.ok) {
+            renderState(await res.json());
+          }
+        } catch (_) {}
+      }
+
+      function connectWs() {
+        clearReconnect();
+        if (!token) return;
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const url = proto + "//" + location.host + "/ws?token=" + encodeURIComponent(token);
+        setConn(false, "SYNCING");
+
+        try {
+          ws = new WebSocket(url);
+        } catch (_) {
+          scheduleReconnect();
+          return;
+        }
+
+        ws.onopen = () => setConn(true, "LIVE");
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            if (msg.type === "auth_invalid") {
+              showAuth("PIN changed on desktop. Please sign in again.");
+              return;
+            }
+            if (msg.type === "state") {
+              renderState(msg);
+            }
+          } catch (_) {}
+        };
+        ws.onclose = () => {
+          setConn(false, "OFFLINE");
+          if (token) scheduleReconnect();
+        };
+        ws.onerror = () => {
+          try { ws.close(); } catch (_) {}
+        };
+      }
+
+      function scheduleReconnect() {
+        clearReconnect();
+        reconnectTimer = setTimeout(async () => {
+          if (!token) return;
+          const ok = await fetchState();
+          if (ok) connectWs();
+        }, 1800);
+      }
+
+      authForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        authError.textContent = "";
+        const pin = pinInput.value.trim();
+        try {
+          const res = await fetch("/api/auth", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ pin })
+          });
+          if (res.status === 401) {
+            authError.textContent = "Invalid PIN.";
+            pinInput.select();
+            return;
+          }
+          if (!res.ok) {
+            authError.textContent = "Connection error.";
+            return;
+          }
+          const data = await res.json();
+          token = data.token;
+          localStorage.setItem(TOKEN_KEY, token);
+          showControl();
+          const ok = await fetchState();
+          if (ok) connectWs();
+        } catch (_) {
+          authError.textContent = "Cannot reach LumaFlow host.";
+        }
+      });
+
+      logoutBtn.addEventListener("click", () => showAuth(""));
+      $("syncBtn").addEventListener("click", () => {
+        if (!state) return;
+        sendControl({ sync_enabled: !state.sync_enabled });
+      });
+      $("presetStandard").addEventListener("click", () => sendControl({ preset_mode: "standard" }));
+      $("presetParty").addEventListener("click", () => sendControl({ preset_mode: "party" }));
+
+      const slider = $("brightnessSlider");
+      slider.addEventListener("pointerdown", () => { draggingBrightness = true; });
+      slider.addEventListener("pointerup", () => { draggingBrightness = false; });
+      slider.addEventListener("pointercancel", () => { draggingBrightness = false; });
+      slider.addEventListener("input", () => {
+        const pct = parseInt(slider.value, 10);
+        $("brightnessVal").textContent = pct + "%";
+        clearTimeout(brightnessTimer);
+        brightnessTimer = setTimeout(() => {
+          sendControl({ global_brightness: pct / 100 });
+        }, 65);
+      });
+
+      // Auto-login if a previously saved token is still valid
+      (async function boot() {
+        if (!token) {
+          showAuth("");
+          return;
+        }
+        const ok = await fetchState();
+        if (ok) {
+          showControl();
+          connectWs();
+        }
+      })();
+    })();
+  </script>
+</body>
+</html>

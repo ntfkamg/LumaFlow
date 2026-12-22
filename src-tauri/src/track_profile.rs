@@ -241,10 +241,13 @@ pub fn validate_track_profile(profile: &TrackProfile) -> Result<(), String> {
     Ok(())
 }
 
-/// Look-ahead playback query on a saved `TrackProfile`.
+/// Look-ahead playback query on a saved `TrackProfile` returning `(phase, energy, lookahead_ms)`.
 /// Triggers `SongPhase::Drop` up to `DROP_LOOKAHEAD_MS` (~400 ms) early so lights strike the
 /// very first kick millisecond cleanly while live WASAPI audio drives beats & brightness.
-pub fn lookup_phase_with_lookahead(profile: &TrackProfile, position_ms: u64) -> Option<(SongPhase, f32)> {
+pub fn lookup_phase_with_lookahead_info(
+    profile: &TrackProfile,
+    position_ms: u64,
+) -> Option<(SongPhase, f32, u64)> {
     if profile.segments.is_empty() {
         return None;
     }
@@ -255,14 +258,15 @@ pub fn lookup_phase_with_lookahead(profile: &TrackProfile, position_ms: u64) -> 
             && seg.start_ms > position_ms
             && seg.start_ms - position_ms <= DROP_LOOKAHEAD_MS
         {
-            return Some((SongPhase::Drop, seg.avg_energy.clamp(0.85, 1.0)));
+            let lead_ms = seg.start_ms - position_ms;
+            return Some((SongPhase::Drop, seg.avg_energy.clamp(0.85, 1.0), lead_ms));
         }
     }
 
     // Active segment covering current `position_ms`
     for seg in &profile.segments {
         if position_ms >= seg.start_ms && position_ms < seg.end_ms {
-            return Some((seg.phase, seg.avg_energy.clamp(0.15, 1.0)));
+            return Some((seg.phase, seg.avg_energy.clamp(0.15, 1.0), 0));
         }
     }
 
@@ -270,7 +274,13 @@ pub fn lookup_phase_with_lookahead(profile: &TrackProfile, position_ms: u64) -> 
     profile
         .segments
         .last()
-        .map(|s| (s.phase, s.avg_energy.clamp(0.15, 1.0)))
+        .map(|s| (s.phase, s.avg_energy.clamp(0.15, 1.0), 0))
+}
+
+/// Convenience wrapper returning `(phase, energy)` without look-ahead diagnostics.
+#[allow(dead_code)]
+pub fn lookup_phase_with_lookahead(profile: &TrackProfile, position_ms: u64) -> Option<(SongPhase, f32)> {
+    lookup_phase_with_lookahead_info(profile, position_ms).map(|(p, e, _)| (p, e))
 }
 
 /// Single unified on-disk JSON store (`%APPDATA%/LumaFlow/track_profiles.json`) backed by
@@ -775,12 +785,13 @@ fn segment_recorded_track(samples: &[LearningSample], duration_ms: u64) -> Vec<P
     }
 
     // Convert to millisecond-accurate `ProfileSegment`s with mean energy
-    cleaned
+    let seg_count = cleaned.len();
+    let mut segments: Vec<ProfileSegment> = cleaned
         .into_iter()
         .enumerate()
         .map(|(idx, (s, e, phase))| {
             let start_ms = (s as u64) * 1000;
-            let end_ms = if idx + 1 == total_secs || (e as u64) * 1000 >= duration_ms {
+            let end_ms = if idx + 1 == seg_count || (e as u64) * 1000 >= duration_ms {
                 duration_ms
             } else {
                 (e as u64) * 1000
@@ -798,7 +809,177 @@ fn segment_recorded_track(samples: &[LearningSample], duration_ms: u64) -> Vec<P
                 avg_energy,
             }
         })
-        .collect()
+        .collect();
+
+    // Pass 4: Snap every Drop transition boundary to the exact raw (unsmoothed) sample inside
+    // `[-3000 ms, +1000 ms]` where `sub_bass + bass` (or `beat_density`) jumps sharply.
+    snap_drop_boundaries_to_raw_samples(&mut segments, samples, duration_ms);
+
+    segments
+}
+
+/// Refines `Drop` segment `start_ms` against raw unsmoothed ~4 Hz samples inside
+/// `[approx_start - 3000 ms, approx_start + 1000 ms]`, eliminating smoothing lag while strictly
+/// preserving non-overlapping, positive-duration segment boundaries.
+fn snap_drop_boundaries_to_raw_samples(
+    segments: &mut [ProfileSegment],
+    samples: &[LearningSample],
+    duration_ms: u64,
+) {
+    if segments.len() < 2 || samples.is_empty() {
+        return;
+    }
+
+    let mut ordered: Vec<LearningSample> = samples.to_vec();
+    ordered.sort_by_key(|s| s.pos_ms);
+
+    let median_metric = |slice: &[&LearningSample], f: fn(&LearningSample) -> f32| -> f32 {
+        if slice.is_empty() {
+            return 0.0;
+        }
+        let mut vals: Vec<f32> = slice.iter().map(|s| f(s)).collect();
+        vals.sort_by(|a, b| a.total_cmp(b));
+        percentile(&vals, 0.50)
+    };
+    let raw_bass = |s: &LearningSample| s.sub_bass + s.bass;
+    let raw_beat = |s: &LearningSample| s.beat_density;
+
+    for idx in 1..segments.len() {
+        if segments[idx].phase != SongPhase::Drop {
+            continue;
+        }
+
+        let approx_start = segments[idx].start_ms;
+        let prev_start = segments[idx - 1].start_ms;
+        let drop_end = segments[idx].end_ms;
+
+        let win_start = approx_start.saturating_sub(3000).max(prev_start);
+        let win_end = approx_start
+            .saturating_add(1000)
+            .min(drop_end)
+            .min(duration_ms);
+        if win_start >= win_end {
+            continue;
+        }
+
+        let window: Vec<&LearningSample> = ordered
+            .iter()
+            .filter(|s| s.pos_ms >= win_start && s.pos_ms <= win_end)
+            .collect();
+        if window.len() < 2 {
+            continue;
+        }
+
+        // Pre-drop reference reliably before the search window (or earliest samples in window)
+        let pre_lo = win_start.saturating_sub(2500).max(prev_start);
+        let mut pre_samples: Vec<&LearningSample> = ordered
+            .iter()
+            .filter(|s| s.pos_ms >= pre_lo && s.pos_ms < win_start)
+            .collect();
+        if pre_samples.is_empty() {
+            let take_n = (window.len() / 4).max(1);
+            pre_samples.extend_from_slice(&window[..take_n]);
+        }
+
+        // Post-drop reference reliably inside the Drop segment after the search window
+        let post_hi = win_end.saturating_add(3000).min(drop_end);
+        let mut post_samples: Vec<&LearningSample> = ordered
+            .iter()
+            .filter(|s| s.pos_ms > win_end && s.pos_ms <= post_hi)
+            .collect();
+        if post_samples.is_empty() {
+            post_samples = ordered
+                .iter()
+                .filter(|s| s.pos_ms >= approx_start.saturating_add(500) && s.pos_ms <= drop_end)
+                .collect();
+        }
+        if post_samples.is_empty() {
+            let from = (window.len() * 3) / 4;
+            post_samples.extend_from_slice(&window[from..]);
+        }
+
+        let pre_bass = median_metric(&pre_samples, raw_bass);
+        let post_bass = median_metric(&post_samples, raw_bass);
+        let bass_delta = post_bass - pre_bass;
+
+        let pre_beat = median_metric(&pre_samples, raw_beat);
+        let post_beat = median_metric(&post_samples, raw_beat);
+        let beat_delta = post_beat - pre_beat;
+
+        let mut snapped_ms: Option<u64> = None;
+
+        // Primary trigger: first raw sample in [-3000 ms, +1000 ms] with sharp `sub_bass + bass` jump
+        if bass_delta > 0.16 {
+            let jump_thresh = pre_bass + bass_delta * 0.45;
+            let confirm_thresh = pre_bass + bass_delta * 0.30;
+            for w_idx in 0..window.len() {
+                let curr_b = raw_bass(window[w_idx]);
+                if curr_b >= jump_thresh {
+                    let sustained = w_idx + 1 >= window.len()
+                        || raw_bass(window[w_idx + 1]) >= confirm_thresh;
+                    if sustained {
+                        snapped_ms = Some(window[w_idx].pos_ms);
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Secondary trigger: sharp `beat_density` jump when bass contrast is flatter
+        if snapped_ms.is_none() && beat_delta > 0.55 {
+            let beat_thresh = pre_beat + beat_delta * 0.45;
+            let confirm_thresh = pre_beat + beat_delta * 0.30;
+            for w_idx in 0..window.len() {
+                let curr_bd = raw_beat(window[w_idx]);
+                if curr_bd >= beat_thresh {
+                    let sustained = w_idx + 1 >= window.len()
+                        || raw_beat(window[w_idx + 1]) >= confirm_thresh;
+                    if sustained {
+                        snapped_ms = Some(window[w_idx].pos_ms);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(candidate_ms) = snapped_ms {
+            // Strictly guarantee no overlaps and positive duration for both neighboring segments
+            let min_allowed = prev_start.saturating_add(500);
+            let max_allowed = drop_end.saturating_sub(1000);
+            if min_allowed <= max_allowed {
+                let final_ms = candidate_ms.clamp(min_allowed, max_allowed);
+                if final_ms != approx_start {
+                    debug!(
+                        "Snapped Drop start_ms: {} ms -> {} ms (delta={} ms, pre_bass={:.2}, post_bass={:.2})",
+                        approx_start,
+                        final_ms,
+                        final_ms as i64 - approx_start as i64,
+                        pre_bass,
+                        post_bass
+                    );
+                    segments[idx - 1].end_ms = final_ms;
+                    segments[idx].start_ms = final_ms;
+
+                    // Recompute avg_energy for both adjusted segments from raw samples
+                    for adj_idx in [idx - 1, idx] {
+                        let s_ms = segments[adj_idx].start_ms;
+                        let e_ms = segments[adj_idx].end_ms;
+                        let mut sum = 0.0f32;
+                        let mut cnt = 0u32;
+                        for smp in &ordered {
+                            if smp.pos_ms >= s_ms && smp.pos_ms < e_ms {
+                                sum += smp.rms;
+                                cnt += 1;
+                            }
+                        }
+                        if cnt > 0 {
+                            segments[adj_idx].avg_energy = (sum / cnt as f32).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// Sanitizes a filename for `.luma` export (e.g. `"Darude - Sandstorm.luma"`).
@@ -1224,5 +1405,118 @@ mod tests {
             .enabled_native_sources
             .retain(|s| !s.eq_ignore_ascii_case("Spotify.exe"));
         assert!(!is_smtc_source_allowed("Spotify.exe", &settings));
+    }
+
+    #[test]
+    fn drop_boundary_snaps_within_300ms_of_sharp_bass_jump_after_gradual_buildup() {
+        let duration_ms = 120_000u64; // 2:00 track
+        let true_drop_ms = 52_750u64; // Sharp drop at an off-second boundary (52.75 s)
+
+        let mut rec = LearningRecorder::start(
+            "Precision Test".to_string(),
+            "Gradual Buildup Sharp Drop".to_string(),
+            duration_ms,
+            Some("Spotify.exe".to_string()),
+        );
+
+        // 4 Hz raw sampling (every 250 ms):
+        //   0.00 s .. 12.00 s : Intro (quiet)
+        //  12.00 s .. 40.00 s : Verse (steady groove)
+        //  40.00 s .. 52.75 s : Gradual BuildUp (rising mid_high, centroid & slight bass ramp, still restrained)
+        //  52.75 s .. 92.00 s : Sharp Drop (immediate explosion in sub_bass + bass & rms)
+        //  92.00 s .. 106.0 s : Breakdown (bass drops out)
+        // 106.00 s .. 120.0 s : Outro (fade out)
+        for tick in 0..(120 * 4) {
+            let pos_ms = tick * 250;
+            let sample = if pos_ms < 12_000 {
+                LearningSample {
+                    pos_ms,
+                    rms: 0.20,
+                    sub_bass: 0.10,
+                    bass: 0.12,
+                    beat_density: 0.3,
+                    mid_high: 0.22,
+                    centroid: 850.0,
+                }
+            } else if pos_ms < 40_000 {
+                LearningSample {
+                    pos_ms,
+                    rms: 0.45,
+                    sub_bass: 0.36,
+                    bass: 0.38,
+                    beat_density: 1.6,
+                    mid_high: 0.38,
+                    centroid: 1300.0,
+                }
+            } else if pos_ms < true_drop_ms {
+                let ramp = (pos_ms - 40_000) as f32 / (true_drop_ms - 40_000) as f32;
+                LearningSample {
+                    pos_ms,
+                    rms: 0.46 + ramp * 0.16,
+                    sub_bass: 0.22 + ramp * 0.12,
+                    bass: 0.24 + ramp * 0.14,
+                    beat_density: 1.8 + ramp * 1.6,
+                    mid_high: 0.42 + ramp * 0.40,
+                    centroid: 1450.0 + ramp * 2500.0,
+                }
+            } else if pos_ms < 92_000 {
+                LearningSample {
+                    pos_ms,
+                    rms: 0.84,
+                    sub_bass: 0.90,
+                    bass: 0.86,
+                    beat_density: 2.2,
+                    mid_high: 0.62,
+                    centroid: 2000.0,
+                }
+            } else if pos_ms < 106_000 {
+                LearningSample {
+                    pos_ms,
+                    rms: 0.48,
+                    sub_bass: 0.08,
+                    bass: 0.10,
+                    beat_density: 0.2,
+                    mid_high: 0.56,
+                    centroid: 1850.0,
+                }
+            } else {
+                let fade = 1.0 - (pos_ms - 106_000) as f32 / 14_000.0;
+                LearningSample {
+                    pos_ms,
+                    rms: (0.34 * fade).max(0.04),
+                    sub_bass: (0.14 * fade).max(0.03),
+                    bass: (0.14 * fade).max(0.03),
+                    beat_density: 0.0,
+                    mid_high: (0.22 * fade).max(0.03),
+                    centroid: 820.0,
+                }
+            };
+            rec.record_sample(sample);
+        }
+
+        let profile = rec.finalize().expect("valid buildup+drop recording must produce profile");
+        validate_track_profile(&profile).expect("snapped segments must remain valid without overlaps");
+
+        // Ensure all segments are strictly contiguous with positive lengths
+        for pair in profile.segments.windows(2) {
+            assert_eq!(pair[0].end_ms, pair[1].start_ms, "segments must be contiguous");
+            assert!(pair[0].start_ms < pair[0].end_ms);
+            assert!(pair[1].start_ms < pair[1].end_ms);
+        }
+
+        let drop_seg = profile
+            .segments
+            .iter()
+            .find(|s| s.phase == SongPhase::Drop)
+            .expect("profile must contain a Drop segment");
+
+        let error_ms = drop_seg.start_ms.abs_diff(true_drop_ms);
+        assert!(
+            error_ms <= 300,
+            "Drop start_ms ({} ms) deviated by {} ms from true bass jump ({} ms); expected <= 300 ms",
+            drop_seg.start_ms,
+            error_ms,
+            true_drop_ms
+        );
     }
 }

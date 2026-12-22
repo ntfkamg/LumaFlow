@@ -212,6 +212,27 @@ export interface ProfileSettings {
   enabled_browser_sources: string[];
 }
 
+export interface RemoteSettings {
+  enabled: boolean;
+  port: number;
+  hostname: string;
+  pin: string;
+}
+
+export interface RemoteInfo {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  hostname: string;
+  pin: string;
+  mdns_url: string;
+  ip_url: string | null;
+  local_ip: string | null;
+  qr_svg: string;
+  connected_clients: number;
+  last_error: string | null;
+}
+
 export interface AiModelStatus {
   state: "not_downloaded" | "downloading" | "ready" | "error" | string;
   onnx_feature_enabled: boolean;
@@ -346,6 +367,7 @@ export interface AppConfig {
   audio_target_app: string | null;
   onnx_model_path: string | null;
   profile_settings?: ProfileSettings;
+  remote_settings?: RemoteSettings;
   devices: DeviceConfig[];
 }
 

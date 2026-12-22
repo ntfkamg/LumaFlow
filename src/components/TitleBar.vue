@@ -9,6 +9,7 @@ import {
   FileJson2,
   Minus,
   RefreshCw,
+  Smartphone,
   Speaker,
   Square,
   X,
@@ -32,6 +33,7 @@ const props = defineProps<{
   latestVersion?: string | null;
   isUpdating?: boolean;
   updateProgress?: number;
+  remoteRunning?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -46,6 +48,7 @@ const emit = defineEmits<{
   (e: "refresh-audio-sources"): void;
   (e: "open-updater"): void;
   (e: "open-profiles"): void;
+  (e: "open-remote"): void;
 }>();
 
 const appWindow = getCurrentWindow();
@@ -319,6 +322,22 @@ onBeforeUnmount(() => {
       >
         <FileJson2 class="w-3.5 h-3.5" :stroke-width="1.5" />
         <span class="hidden md:inline">{{ t("nav.profiles") }}</span>
+      </button>
+
+      <!-- LAN Mobile Remote Trigger -->
+      <button
+        type="button"
+        @click="emit('open-remote')"
+        class="aether-control px-2.5 py-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] cursor-pointer"
+        :style="remoteRunning ? { borderColor: 'var(--aether-accent-rule)' } : undefined"
+        :title="t('nav.remoteTitle')"
+      >
+        <span
+          v-if="remoteRunning"
+          class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+        />
+        <Smartphone class="w-3.5 h-3.5" :stroke-width="1.5" />
+        <span class="hidden md:inline">{{ t("nav.remote") }}</span>
       </button>
 
       <!-- Compact CZ / EN Editorial Language Switcher -->

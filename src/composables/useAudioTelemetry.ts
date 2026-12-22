@@ -117,6 +117,9 @@ export function useAudioTelemetry() {
       }),
       await listen<Record<string, DeviceRuntimeStatus>>("lumaflow://device-statuses", (e) => {
         deviceStatuses.value = e.payload;
+      }),
+      await listen<AppConfig>("lumaflow://config-update", (e) => {
+        config.value = e.payload;
       })
     );
   }

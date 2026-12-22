@@ -1349,6 +1349,133 @@ fn publish_reccobeats_status(
     let _ = app_handle.emit("lumaflow://reccobeats-status", &status);
 }
 
+const SMTC_SEEK_THRESHOLD_MS: u64 = 2_000;
+
+/// Stable monotonic track clock driven by `Instant::now()` (advances only while `is_playing`).
+/// Uses Windows SMTC `position_ms` strictly as an anchor on:
+/// - track start (initial seed),
+/// - resume from pause (`!was_playing && is_playing`),
+/// - real seeks (`|smtc_pos_ms - clock_pos_ms| > 2000 ms`).
+/// During smooth playback, coarse/jittery SMTC position updates NEVER overwrite the clock.
+struct TrackClock {
+    pos_ms: Option<u64>,
+    last_tick_at: Instant,
+    was_playing: bool,
+}
+
+impl TrackClock {
+    fn new(now: Instant) -> Self {
+        Self {
+            pos_ms: None,
+            last_tick_at: now,
+            was_playing: false,
+        }
+    }
+
+    fn reset(&mut self, now: Instant) {
+        self.pos_ms = None;
+        self.last_tick_at = now;
+        self.was_playing = false;
+    }
+
+    fn update(
+        &mut self,
+        smtc_pos_ms: Option<u64>,
+        duration_ms: u64,
+        is_playing: bool,
+        now: Instant,
+    ) -> Option<u64> {
+        let dt_ms = now.duration_since(self.last_tick_at).as_millis() as u64;
+        self.last_tick_at = now;
+
+        let clamp_dur = |v: u64| if duration_ms > 0 { v.min(duration_ms) } else { v };
+
+        let next = match self.pos_ms {
+            None => smtc_pos_ms.map(clamp_dur),
+            Some(mut cur) => {
+                // Advance strictly by monotonic wall-clock delta only when playing
+                if self.was_playing && is_playing {
+                    cur = cur.saturating_add(dt_ms);
+                }
+
+                if let Some(smtc_raw) = smtc_pos_ms {
+                    let smtc = clamp_dur(smtc_raw);
+                    let resumed_from_pause = !self.was_playing && is_playing;
+                    let real_seek = cur.abs_diff(smtc) > SMTC_SEEK_THRESHOLD_MS;
+                    if resumed_from_pause || real_seek {
+                        cur = smtc;
+                    }
+                }
+
+                Some(clamp_dur(cur))
+            }
+        };
+
+        self.pos_ms = next;
+        self.was_playing = is_playing;
+        next
+    }
+}
+
+/// Zero-lag raw audio metric bucket collected between 4 Hz (250 ms) `LearningRecorder` ticks
+/// so offline Drop boundary snapping sees exact instantaneous sub-bass/bass jumps without EMA lag.
+#[derive(Default)]
+struct RawLearningBucket {
+    count: u32,
+    rms_sum: f32,
+    sub_bass_max: f32,
+    bass_max: f32,
+    mid_high_sum: f32,
+    centroid_sum: f32,
+}
+
+impl RawLearningBucket {
+    fn push(&mut self, frame: &AudioTelemetry) {
+        self.count += 1;
+        self.rms_sum += frame.rms.clamp(0.0, 1.0);
+        self.sub_bass_max = self.sub_bass_max.max(frame.bands[0].clamp(0.0, 1.0));
+        self.bass_max = self.bass_max.max(frame.bands[1].clamp(0.0, 1.0));
+        let mh = if frame.spectrum.len() > MID_HIGH_BIN_END {
+            let slice = &frame.spectrum[MID_HIGH_BIN_START..=MID_HIGH_BIN_END];
+            slice.iter().sum::<f32>() / slice.len() as f32
+        } else {
+            frame.bands[2] * 0.62 + frame.bands[3] * 0.38
+        };
+        self.mid_high_sum += mh.clamp(0.0, 1.0);
+        self.centroid_sum += frame.spectral_centroid_hz.clamp(0.0, 16_000.0);
+    }
+
+    fn take_sample(&mut self, pos_ms: u64, beat_density: f32, fallback: &AudioTelemetry) -> LearningSample {
+        if self.count == 0 {
+            return LearningSample {
+                pos_ms,
+                rms: fallback.rms.clamp(0.0, 1.0),
+                sub_bass: fallback.bands[0].clamp(0.0, 1.0),
+                bass: fallback.bands[1].clamp(0.0, 1.0),
+                beat_density,
+                mid_high: (fallback.bands[2] * 0.62 + fallback.bands[3] * 0.38).clamp(0.0, 1.0),
+                centroid: fallback.spectral_centroid_hz.clamp(0.0, 16_000.0),
+            };
+        }
+        let n = self.count as f32;
+        let sample = LearningSample {
+            pos_ms,
+            rms: (self.rms_sum / n).clamp(0.0, 1.0),
+            sub_bass: self.sub_bass_max,
+            bass: self.bass_max,
+            beat_density,
+            mid_high: (self.mid_high_sum / n).clamp(0.0, 1.0),
+            centroid: (self.centroid_sum / n).clamp(0.0, 16_000.0),
+        };
+        *self = Self::default();
+        sample
+    }
+
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut rx = state.audio_tx.subscribe();
@@ -1403,9 +1530,10 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
         let mut learning_recorder: Option<LearningRecorder> = None;
         let mut profile_initialized_for_track = false;
         let mut last_predicted_phase: Option<SongPhase> = None;
+        let mut last_learning_phase: Option<SongPhase> = None;
         let mut last_profile_mode = String::from("live");
-        let mut last_smtc_pos_ms: Option<u64> = None;
-        let mut last_smtc_pos_at: Instant = Instant::now();
+        let mut track_clock = TrackClock::new(Instant::now());
+        let mut raw_learning_bucket = RawLearningBucket::default();
 
         loop {
             tokio::select! {
@@ -1415,6 +1543,7 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                             let now = Instant::now();
                             acc.push(&frame, now);
                             director.ingest(&frame, now);
+                            raw_learning_bucket.push(&frame);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
@@ -1479,7 +1608,9 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         active_profile = None;
                         profile_initialized_for_track = false;
                         last_predicted_phase = None;
-                        last_smtc_pos_ms = None;
+                        last_learning_phase = None;
+                        track_clock.reset(now);
+                        raw_learning_bucket.clear();
 
                         if let Some(prev_task) = pending_recco_task.take() {
                             prev_task.abort();
@@ -1683,22 +1814,14 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         }
                     }
 
-                    // Smooth sub-250ms local position interpolation between SMTC timeline updates
-                    let interp_pos_ms: Option<u64> = position_secs.map(|p| {
-                        let raw_ms = (p.max(0.0) * 1000.0).round() as u64;
-                        match last_smtc_pos_ms {
-                            Some(prev) if prev == raw_ms && is_playing => {
-                                let extra = now.duration_since(last_smtc_pos_at).as_millis() as u64;
-                                let est = raw_ms.saturating_add(extra.min(900));
-                                if duration_ms > 0 { est.min(duration_ms) } else { est }
-                            }
-                            _ => {
-                                last_smtc_pos_ms = Some(raw_ms);
-                                last_smtc_pos_at = now;
-                                if duration_ms > 0 { raw_ms.min(duration_ms) } else { raw_ms }
-                            }
-                        }
-                    });
+                    // Stable Instant-based track clock (SMTC position used only as anchor on
+                    // track start, resume from pause, or real seek > 2000 ms).
+                    let smtc_pos_ms: Option<u64> =
+                        position_secs.map(|p| (p.max(0.0) * 1000.0).round() as u64);
+                    let clock_pos_ms: Option<u64> =
+                        track_clock.update(smtc_pos_ms, duration_ms, is_playing, now);
+                    let clock_pos_secs: Option<f64> =
+                        clock_pos_ms.map(|ms| ms as f64 / 1000.0).or(position_secs);
 
                     // Real-time SongPhase evaluation (always runs to keep live metrics & fallback hot)
                     let (live_song_phase, live_phase_intensity, live_phase_changed) = director.evaluate(
@@ -1706,26 +1829,40 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                         &track_sig,
                         is_playing,
                         has_session,
-                        position_secs,
+                        clock_pos_secs,
                         duration_secs,
                         now,
                     );
 
                     // Predictive `.luma` playback with ~400 ms Drop look-ahead OR 4 Hz silent learning
                     let (song_phase, phase_intensity, phase_changed) =
-                        if let (Some(prof), Some(pos_ms)) = (&active_profile, interp_pos_ms) {
-                            if let Some((pred_phase, pred_intensity)) =
-                                track_profile::lookup_phase_with_lookahead(prof, pos_ms)
+                        if let (Some(prof), Some(clock_ms)) = (&active_profile, clock_pos_ms) {
+                            raw_learning_bucket.clear();
+                            if let Some((pred_phase, pred_intensity, lookahead_ms)) =
+                                track_profile::lookup_phase_with_lookahead_info(prof, clock_ms)
                             {
                                 let changed = last_predicted_phase != Some(pred_phase);
                                 if changed {
+                                    let smtc_ms_val = smtc_pos_ms.unwrap_or(clock_ms);
+                                    let drift_ms = smtc_ms_val as i64 - clock_ms as i64;
                                     if let Some(prev_p) = last_predicted_phase {
                                         info!(
-                                            "phase={:?} -> {:?} [PROFILE look-ahead] | pos={:.1}s/{:.1}s",
+                                            "profile_phase={:?} -> {:?} | smtc_pos_ms={} clock_pos_ms={} drift_ms={} lookahead_ms={}",
                                             prev_p,
                                             pred_phase,
-                                            pos_ms as f64 / 1000.0,
-                                            prof.track.duration_ms as f64 / 1000.0
+                                            smtc_ms_val,
+                                            clock_ms,
+                                            drift_ms,
+                                            lookahead_ms
+                                        );
+                                    } else {
+                                        debug!(
+                                            "profile_phase=None -> {:?} | smtc_pos_ms={} clock_pos_ms={} drift_ms={} lookahead_ms={}",
+                                            pred_phase,
+                                            smtc_ms_val,
+                                            clock_ms,
+                                            drift_ms,
+                                            lookahead_ms
                                         );
                                     }
                                     last_predicted_phase = Some(pred_phase);
@@ -1735,22 +1872,35 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                                 (live_song_phase, live_phase_intensity, live_phase_changed)
                             }
                         } else {
-                            if let (Some(rec), Some(pos_ms)) = (&mut learning_recorder, interp_pos_ms)
+                            if let (Some(rec), Some(clock_ms)) = (&mut learning_recorder, clock_pos_ms)
                             {
+                                let smtc_ms_val = smtc_pos_ms.unwrap_or(clock_ms);
+                                let drift_ms = smtc_ms_val as i64 - clock_ms as i64;
+                                if last_learning_phase != Some(live_song_phase) {
+                                    if let Some(prev_p) = last_learning_phase {
+                                        info!(
+                                            "profile_phase={:?} -> {:?} | smtc_pos_ms={} clock_pos_ms={} drift_ms={} lookahead_ms=0",
+                                            prev_p,
+                                            live_song_phase,
+                                            smtc_ms_val,
+                                            clock_ms,
+                                            drift_ms
+                                        );
+                                    }
+                                    last_learning_phase = Some(live_song_phase);
+                                }
+
                                 if is_playing && !latest_audio.is_silent {
                                     let (bd, _) = director.beat_densities(now);
-                                    rec.record_sample(LearningSample {
-                                        pos_ms,
-                                        rms: director.short_rms,
-                                        sub_bass: director.short_sub_bass,
-                                        bass: director.short_bass,
-                                        beat_density: bd,
-                                        mid_high: director.short_mid_high,
-                                        centroid: director.short_centroid,
-                                    });
+                                    let sample =
+                                        raw_learning_bucket.take_sample(clock_ms, bd, &latest_audio);
+                                    rec.record_sample(sample);
+                                } else {
+                                    raw_learning_bucket.clear();
                                 }
+
                                 // Finalize immediately if track reaches final 2 seconds cleanly
-                                if duration_ms > 0 && pos_ms + 1800 >= duration_ms {
+                                if duration_ms > 0 && clock_ms + 1800 >= duration_ms {
                                     if let Some(finished_rec) = learning_recorder.take() {
                                         if let Some(learned) = finished_rec.finalize() {
                                             let seg_count = learned.segments.len();
@@ -1770,6 +1920,8 @@ pub fn spawn_ai_engine(state: Arc<AppState>, app_handle: AppHandle) {
                                         }
                                     }
                                 }
+                            } else {
+                                raw_learning_bucket.clear();
                             }
                             (live_song_phase, live_phase_intensity, live_phase_changed)
                         };
@@ -2531,5 +2683,36 @@ mod tests {
         assert_eq!(d.short_bass, 0.0);
         assert_eq!(d.long_bass, 0.0);
         assert!(d.beat_times.is_empty());
+    }
+
+    #[test]
+    fn track_clock_ignores_coarse_smtc_jitter_but_anchors_on_resume_and_seek() {
+        let t0 = Instant::now();
+        let mut clock = TrackClock::new(t0);
+
+        // 1. Track start anchors at SMTC position
+        assert_eq!(clock.update(Some(1_000), 200_000, true, t0), Some(1_000));
+
+        // 2. Smooth playback: +250ms elapsed, SMTC is stale (still 1000ms) -> clock advances cleanly
+        let t1 = t0 + Duration::from_millis(250);
+        assert_eq!(clock.update(Some(1_000), 200_000, true, t1), Some(1_250));
+
+        // 3. SMTC jumps coarsely by +1200ms (within 2000ms threshold) -> MUST NOT overwrite clock
+        let t2 = t1 + Duration::from_millis(250);
+        assert_eq!(clock.update(Some(2_700), 200_000, true, t2), Some(1_500));
+
+        // 4. Pause freezes clock
+        let t3 = t2 + Duration::from_millis(500);
+        assert_eq!(clock.update(Some(1_500), 200_000, false, t3), Some(1_500));
+        let t4 = t3 + Duration::from_millis(2_000);
+        assert_eq!(clock.update(Some(1_500), 200_000, false, t4), Some(1_500));
+
+        // 5. Resume from pause re-anchors cleanly to SMTC
+        let t5 = t4 + Duration::from_millis(250);
+        assert_eq!(clock.update(Some(1_850), 200_000, true, t5), Some(1_850));
+
+        // 6. Real seek (> 2000ms deviation) re-anchors immediately
+        let t6 = t5 + Duration::from_millis(250);
+        assert_eq!(clock.update(Some(45_000), 200_000, true, t6), Some(45_000));
     }
 }

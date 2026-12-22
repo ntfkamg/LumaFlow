@@ -1,5 +1,6 @@
 pub use crate::color::RgbColor;
 use crate::reccobeats::ReccoAudioFeatures;
+use crate::remote::RemoteSettings;
 use crate::track_profile::{ProfileSettings, TrackProfileStore};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -438,6 +439,9 @@ pub struct AppConfig {
     /// Whitelist of SMTC sources allowed to record & play back predictive `.luma` track profiles
     #[serde(default)]
     pub profile_settings: ProfileSettings,
+    /// Optional opt-in LAN remote control settings (defaults to enabled = false)
+    #[serde(default)]
+    pub remote_settings: RemoteSettings,
     #[serde(default)]
     pub devices: Vec<DeviceConfig>,
 }
@@ -466,6 +470,7 @@ impl Default for AppConfig {
             audio_target_app: None,
             onnx_model_path: None,
             profile_settings: ProfileSettings::default(),
+            remote_settings: RemoteSettings::default(),
             devices: Vec::new(),
         }
     }
@@ -550,6 +555,8 @@ pub struct AppState {
     pub device_statuses: RwLock<HashMap<String, DeviceRuntimeStatus>>,
     pub latest_audio: RwLock<AudioTelemetry>,
     pub audio_tx: broadcast::Sender<AudioTelemetry>,
+    /// Signals connected LAN remote WebSocket clients to immediately push updated state
+    pub remote_notify_tx: broadcast::Sender<()>,
     pub config_revision: AtomicU64,
     pub model_revision: AtomicU64,
     /// Becomes `true` only after persisted `config.json` has been loaded & confirmed at startup.
@@ -568,6 +575,7 @@ impl AppState {
         let loaded_from_disk = Self::load_config_from_disk(&config_path);
         let config = loaded_from_disk.unwrap_or_default();
         let (audio_tx, _) = broadcast::channel(32);
+        let (remote_notify_tx, _) = broadcast::channel(32);
 
         let mut statuses = HashMap::new();
         for dev in &config.devices {
@@ -602,6 +610,7 @@ impl AppState {
             device_statuses: RwLock::new(statuses),
             latest_audio: RwLock::new(AudioTelemetry::default()),
             audio_tx,
+            remote_notify_tx,
             config_revision: AtomicU64::new(1),
             model_revision: AtomicU64::new(1),
             sync_ready: AtomicBool::new(false),
@@ -707,6 +716,11 @@ impl AppState {
 
     pub fn current_model_revision(&self) -> u64 {
         self.model_revision.load(Ordering::SeqCst)
+    }
+
+    /// Notifies any connected LAN remote clients that state/config has changed.
+    pub fn notify_remote_state(&self) {
+        let _ = self.remote_notify_tx.send(());
     }
 
     pub fn update_device_status(&self, status: DeviceRuntimeStatus) {

@@ -4,6 +4,7 @@ mod color;
 mod drivers;
 mod effects;
 mod reccobeats;
+mod remote;
 mod spotify;
 mod state;
 mod track_profile;
@@ -11,6 +12,7 @@ mod track_profile;
 use crate::drivers::hue::{HueEntertainmentArea, HuePairingResult};
 use crate::drivers::hyperx::HyperXDetectionInfo;
 use crate::drivers::trust_gxt160::TrustGxt160DetectionInfo;
+use crate::remote::{RemoteController, RemoteInfo, RemoteSettings};
 use crate::state::{
     AiModelStatus, AppConfig, AppSnapshot, AppState, AudioAppSession, AudioTelemetry, BassStyle,
     DeviceConfig, EffectStyle, LightMode, MoodKind, RgbColor,
@@ -69,6 +71,7 @@ fn set_sync_enabled(
         drivers::trust_gxt160::release_all_trust_gxt160_devices();
     }
     state.save_config()?;
+    state.notify_remote_state();
     Ok(state.config.read().clone())
 }
 
@@ -117,6 +120,7 @@ fn set_global_mode(state: State<'_, Arc<AppState>>, mode: LightMode) -> Result<A
         cfg.global_mode = mode;
     }
     state.save_config()?;
+    state.notify_remote_state();
     Ok(state.config.read().clone())
 }
 
@@ -132,6 +136,7 @@ fn set_mood_override(
     }
     state.save_config()?;
     ai_engine::refresh_mood_palette_now(&state, &app_handle);
+    state.notify_remote_state();
     Ok(state.config.read().clone())
 }
 
@@ -145,6 +150,7 @@ fn set_effect_style(
         cfg.effect_style = effect_style;
     }
     state.save_config()?;
+    state.notify_remote_state();
     Ok(state.config.read().clone())
 }
 
@@ -247,6 +253,7 @@ fn update_global_settings(
         ai_engine::refresh_mood_palette_now(&state, &app_handle);
     }
     state.save_config()?;
+    state.notify_remote_state();
     Ok(state.config.read().clone())
 }
 
@@ -556,6 +563,96 @@ async fn import_track_profile(
     Ok(Some(imported))
 }
 
+#[tauri::command]
+fn get_remote_settings(state: State<'_, Arc<AppState>>) -> RemoteSettings {
+    state.config.read().remote_settings.clone()
+}
+
+#[tauri::command]
+fn get_remote_info(
+    state: State<'_, Arc<AppState>>,
+    remote_ctrl: State<'_, Arc<RemoteController>>,
+) -> RemoteInfo {
+    let settings = state.config.read().remote_settings.clone();
+    remote_ctrl.info(&settings)
+}
+
+#[tauri::command]
+async fn set_remote_settings(
+    state: State<'_, Arc<AppState>>,
+    remote_ctrl: State<'_, Arc<RemoteController>>,
+    app_handle: AppHandle,
+    mut settings: RemoteSettings,
+) -> Result<RemoteInfo, String> {
+    settings.hostname = remote::sanitize_hostname(&settings.hostname);
+    if settings.port < 1024 {
+        return Err("Port musí být v rozsahu 1024–65535 / Port must be 1024–65535.".to_string());
+    }
+
+    if settings.pin.trim().is_empty() {
+        if settings.enabled {
+            let existing = state.config.read().remote_settings.pin.clone();
+            if remote::validate_pin(&existing).is_ok() {
+                settings.pin = existing;
+            } else {
+                settings.pin = remote::generate_random_pin();
+            }
+        } else {
+            settings.pin = state.config.read().remote_settings.pin.clone();
+        }
+    } else {
+        settings.pin = remote::validate_pin(&settings.pin)?;
+    }
+
+    // Apply live without restarting the app (opens/closes TCP port & mDNS immediately)
+    if let Err(err) = remote_ctrl
+        .apply_settings(&settings, Arc::clone(&state), app_handle)
+        .await
+    {
+        return Err(err);
+    }
+
+    {
+        let mut cfg = state.config.write();
+        cfg.remote_settings = settings.clone();
+    }
+    state.save_config()?;
+    Ok(remote_ctrl.info(&settings))
+}
+
+#[tauri::command]
+fn set_remote_pin(
+    state: State<'_, Arc<AppState>>,
+    remote_ctrl: State<'_, Arc<RemoteController>>,
+    pin: String,
+) -> Result<RemoteInfo, String> {
+    let valid_pin = remote::validate_pin(&pin)?;
+    let updated = {
+        let mut cfg = state.config.write();
+        cfg.remote_settings.pin = valid_pin.clone();
+        cfg.remote_settings.clone()
+    };
+    remote_ctrl.update_pin(valid_pin);
+    state.save_config()?;
+    Ok(remote_ctrl.info(&updated))
+}
+
+#[tauri::command]
+fn regenerate_remote_pin(
+    state: State<'_, Arc<AppState>>,
+    remote_ctrl: State<'_, Arc<RemoteController>>,
+) -> Result<RemoteInfo, String> {
+    let new_pin = remote::generate_random_pin();
+    let updated = {
+        let mut cfg = state.config.write();
+        cfg.remote_settings.pin = new_pin.clone();
+        cfg.remote_settings.clone()
+    };
+    remote_ctrl.update_pin(new_pin);
+    state.save_config()?;
+    Ok(remote_ctrl.info(&updated))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -566,12 +663,17 @@ pub fn run() {
         .try_init();
 
     let app_state = AppState::new();
+    let initial_remote_pin = app_state.config.read().remote_settings.pin.clone();
+    let remote_controller = RemoteController::new(initial_remote_pin);
+    let remote_ctrl_setup = Arc::clone(&remote_controller);
+    let remote_ctrl_exit = Arc::clone(&remote_controller);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .manage(Arc::clone(&app_state))
+        .manage(Arc::clone(&remote_controller))
         .setup(move |app| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
@@ -606,7 +708,29 @@ pub fn run() {
             audio::spawn_audio_engine(Arc::clone(&app_state));
             spotify::spawn_smtc_monitor(Arc::clone(&app_state), handle.clone());
             ai_engine::spawn_ai_engine(Arc::clone(&app_state), handle.clone());
-            drivers::spawn_lighting_supervisor(Arc::clone(&app_state), handle);
+            drivers::spawn_lighting_supervisor(Arc::clone(&app_state), handle.clone());
+
+            // Strictly opt-in: only start LAN remote if persisted config explicitly enabled it
+            let saved_remote = app_state.config.read().remote_settings.clone();
+            if saved_remote.enabled {
+                let mut boot_remote = saved_remote;
+                if remote::validate_pin(&boot_remote.pin).is_err() {
+                    boot_remote.pin = remote::generate_random_pin();
+                    app_state.config.write().remote_settings.pin = boot_remote.pin.clone();
+                    let _ = app_state.save_config();
+                }
+                let state_for_remote = Arc::clone(&app_state);
+                let ctrl_for_remote = Arc::clone(&remote_ctrl_setup);
+                let handle_for_remote = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = ctrl_for_remote
+                        .apply_settings(&boot_remote, state_for_remote, handle_for_remote)
+                        .await
+                    {
+                        warn!("Failed auto-starting opt-in LAN remote: {e}");
+                    }
+                });
+            }
 
             Ok(())
         })
@@ -650,11 +774,18 @@ pub fn run() {
             export_track_profile,
             export_all_track_profiles,
             import_track_profile,
+            get_remote_settings,
+            set_remote_settings,
+            set_remote_pin,
+            regenerate_remote_pin,
+            get_remote_info,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LumaFlow")
-        .run(|_app_handle, event| {
+        .run(move |_app_handle, event| {
             if let tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } = event {
+                // Immediately shut down LAN remote (send mDNS goodbye & release TCP port)
+                remote_ctrl_exit.shutdown_sync();
                 // Guarantee all USB HID handles (HyperX & Trust GXT 160) are released on exit
                 drivers::hyperx::release_all_hyperx_devices();
                 drivers::trust_gxt160::release_all_trust_gxt160_devices();

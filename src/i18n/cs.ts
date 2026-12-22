@@ -2,6 +2,8 @@ export const cs = {
   // TitleBar & Navigation
   "nav.profiles": "Profily",
   "nav.profilesTitle": "Správa a sdílení profilů skladeb (.luma)",
+  "nav.remote": "Remote",
+  "nav.remoteTitle": "Lokální dálkové ovládání pro mobily (LAN & mDNS)",
   "nav.audioSourceTitle": "Zvolit zdroj zvuku: Celý systém (WASAPI) nebo konkrétní aplikace (Process Loopback)",
   "nav.systemAudio": "Celý systém (WASAPI)",
   "nav.defaultOutput": "Výchozí výstup Windows",
@@ -174,6 +176,32 @@ export const cs = {
   "updateModal.later": "Později",
   "updateModal.install": "Aktualizovat a restartovat",
   "updateModal.installing": "Aktualizuji...",
+
+  // LAN Remote Control Modal
+  "remote.kicker": "Lokální síť · Opt-in",
+  "remote.title": "Lokální dálkové ovládání (LAN)",
+  "remote.subtitle": "Ovládejte LumaFlow z telefonu ve stejné Wi-Fi síti přes lumaflow.local bez cloudu.",
+  "remote.toggleTitle": "Povolit LAN dálkové ovládání",
+  "remote.toggleDesc": "Čistý opt-in: při vypnutí se TCP port i mDNS služba okamžitě ukončí a uvolní bez restartu aplikace.",
+  "remote.statusRunning": "Aktivní · {count} připojených",
+  "remote.statusStopped": "Vypnuto · port zavřený",
+  "remote.scanQr": "Naskenujte z telefonu (Safari / Chrome)",
+  "remote.mdnsLabel": "Primární adresa (mDNS)",
+  "remote.ipLabel": "Záložní přímá IP adresa",
+  "remote.copy": "Kopírovat",
+  "remote.copied": "Zkopírováno",
+  "remote.pinSection": "Přístupový PIN (4–8 číslic)",
+  "remote.pinHint": "Při změně PINu se okamžitě odpojí a zneplatní všechny předchozí mobilní relace.",
+  "remote.pinPlaceholder": "Zadejte 4–8 číslic",
+  "remote.pinSave": "Uložit",
+  "remote.pinRandom": "Náhodný PIN",
+  "remote.pinSaved": "PIN uložen. Předchozí mobilní relace byly odhlášeny.",
+  "remote.pinRegenerated": "Vygenerován nový náhodný PIN. Předchozí relace byly odhlášeny.",
+  "remote.networkSection": "Síťové nastavení (mDNS & Port)",
+  "remote.hostname": "Hostname",
+  "remote.port": "Port",
+  "remote.applyNetwork": "Použít",
+  "remote.networkSaved": "Síťové nastavení aktualizováno.",
 } as const;
 
 export type I18nKey = keyof typeof cs;

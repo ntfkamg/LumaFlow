@@ -11,6 +11,7 @@ import DeviceModal from "./components/DeviceModal.vue";
 import AiModelModal from "./components/AiModelModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
 import TrackProfilesModal from "./components/TrackProfilesModal.vue";
+import RemoteControlModal from "./components/RemoteControlModal.vue";
 import { useLumaFlowState } from "./composables/useLumaFlowState";
 import { useAudioTelemetry } from "./composables/useAudioTelemetry";
 import { useDevices } from "./composables/useDevices";
@@ -26,6 +27,8 @@ const spectrumRef = ref<InstanceType<typeof SpectrumCanvas> | null>(null);
 const spectrumShockwaveRef = ref<HTMLElement | null>(null);
 const partySlamRef = ref<HTMLElement | null>(null);
 const profilesModalOpen = ref(false);
+const remoteModalOpen = ref(false);
+const remoteRunning = ref(false);
 
 const {
   config,
@@ -135,6 +138,7 @@ onMounted(async () => {
 
   const [snap] = await Promise.all([hydrateSnapshot(), refreshAudioSources()]);
   applyAudioSnapshot(snap);
+  remoteRunning.value = Boolean(snap.config.remote_settings?.enabled);
   await initLocale(snap.config.language);
   await startSubscriptions();
   scheduleStartupCheck(3000);
@@ -198,10 +202,12 @@ onBeforeUnmount(() => {
       :latest-version="latestVersion"
       :is-updating="isUpdating"
       :update-progress="updateProgress"
+      :remote-running="remoteRunning"
       @select-audio-source="selectAudioSource"
       @refresh-audio-sources="refreshAudioSources"
       @open-updater="openUpdaterModal"
       @open-profiles="profilesModalOpen = true"
+      @open-remote="remoteModalOpen = true"
     />
 
     <!-- Open Editorial Workspace divided by 1px Hairline Rules -->
@@ -334,5 +340,11 @@ onBeforeUnmount(() => {
   <TrackProfilesModal
     :open="profilesModalOpen"
     @close="profilesModalOpen = false"
+  />
+
+  <RemoteControlModal
+    :open="remoteModalOpen"
+    @close="remoteModalOpen = false"
+    @status-changed="(running) => (remoteRunning = running)"
   />
 </template>

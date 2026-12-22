@@ -66,6 +66,11 @@ hidapi = "2.6"
 # Optional ONNX Runtime (dynamic loading to avoid build-time binary downloads)
 ort = { version = "2.0.0-rc.9", optional = true, default-features = false, features = ["load-dynamic"] }
 
+# Optional LAN Remote Control (opt-in HTTP/WS server + mDNS responder + QR SVG)
+axum = { version = "0.8", features = ["ws"] }
+mdns-sd = "0.13"
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
 # Utilities & Logging
 uuid = { version = "1", features = ["v4", "serde"] }
 hex = "0.4"
