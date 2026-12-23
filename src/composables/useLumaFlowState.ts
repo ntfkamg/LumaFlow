@@ -13,6 +13,7 @@ import {
   type MoodState,
   type ReccoBeatsStatus,
   type RgbColor,
+  type ZeroHourStatus,
 } from "../types/lumaflow";
 
 const config = ref<AppConfig>({
@@ -88,6 +89,16 @@ const reccobeatsStatus = ref<ReccoBeatsStatus>({
   message: null,
 });
 
+const zeroHourStatus = ref<ZeroHourStatus>({
+  state: "idle",
+  enabled: false,
+  is_test: false,
+  target_timestamp_ms: 0,
+  seconds_remaining: 0,
+  show_elapsed_secs: 0,
+  preset: "new_year_fireworks",
+});
+
 const deviceStatuses = ref<Record<string, DeviceRuntimeStatus>>({});
 const aiModalOpen = ref(false);
 
@@ -139,6 +150,7 @@ export function useLumaFlowState() {
     mood.value = snap.mood;
     aiModelStatus.value = snap.ai_model_status;
     reccobeatsStatus.value = snap.reccobeats_status;
+    zeroHourStatus.value = snap.zero_hour_status;
     deviceStatuses.value = snap.device_statuses;
     return snap;
   }
@@ -216,6 +228,7 @@ export function useLumaFlowState() {
     mood,
     aiModelStatus,
     reccobeatsStatus,
+    zeroHourStatus,
     deviceStatuses,
     aiModalOpen,
     primaryAccent,

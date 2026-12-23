@@ -126,6 +126,50 @@
       color: var(--text-primary);
     }
 
+    /* Zero Hour Active Banner */
+    .zh-banner {
+      background: var(--surface-2);
+      border: 1px solid var(--accent);
+      border-radius: var(--radius-md);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .zh-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .zh-counter {
+      font-size: 28px;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      color: var(--text-primary);
+      line-height: 1;
+    }
+
+    .zh-cancel-btn {
+      width: 100%;
+      background: transparent;
+      border: 1px solid rgba(251, 113, 133, 0.55);
+      border-radius: var(--radius-md);
+      color: #fda4af;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      padding: 10px 12px;
+      cursor: pointer;
+    }
+
+    .zh-cancel-btn:active {
+      background: rgba(251, 113, 133, 0.14);
+    }
+
     /* PIN Auth View */
     .auth-card {
       margin-top: 28px;
@@ -405,15 +449,15 @@
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span id="connLabel" class="kicker">LAN</span>
-        <button id="logoutBtn" type="button" class="ghost-btn hidden">Lock</button>
+        <button id="logoutBtn" type="button" class="ghost-btn hidden"></button>
       </div>
     </header>
 
     <!-- PIN Login View -->
     <section id="authView" class="panel auth-card">
-      <span class="kicker">Local Access</span>
-      <h1 class="auth-title">Enter PIN</h1>
-      <p class="auth-sub">Enter the 4–8 digit PIN displayed in LumaFlow desktop settings.</p>
+      <span id="authKicker" class="kicker"></span>
+      <h1 id="authTitle" class="auth-title"></h1>
+      <p id="authSub" class="auth-sub"></p>
       <form id="authForm" style="display:flex;flex-direction:column;gap:12px;">
         <input
           id="pinInput"
@@ -427,49 +471,61 @@
           placeholder="••••••"
           required
         />
-        <button type="submit" class="primary-btn">Connect</button>
+        <button id="connectBtn" type="submit" class="primary-btn"></button>
         <div id="authError" class="error-msg"></div>
       </form>
     </section>
 
     <!-- Main Control View -->
     <main id="controlView" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
+      <!-- Zero Hour Live Countdown / Show Banner -->
+      <section id="zhBanner" class="zh-banner hidden">
+        <div class="zh-row">
+          <div>
+            <span id="zhKicker" class="kicker" style="color:var(--accent);"></span>
+            <div id="zhPresetLabel" style="font-size:12px;color:var(--text-secondary);margin-top:4px;"></div>
+          </div>
+          <div id="zhCounter" class="zh-counter mono">T-10</div>
+        </div>
+        <button id="zhCancelBtn" type="button" class="zh-cancel-btn"></button>
+      </section>
+
       <!-- Now Playing -->
       <section class="panel" style="overflow:hidden;">
         <div id="accentBar" class="accent-bar"></div>
         <div class="np-top">
-          <span id="playState" class="kicker">Now Playing</span>
+          <span id="playState" class="kicker"></span>
           <div style="display:flex;align-items:center;gap:8px;">
             <span id="bpmLabel" class="mono" style="font-size:11px;color:var(--text-secondary);">-- BPM</span>
             <span id="phaseBadge" class="phase-badge mono">VERSE</span>
           </div>
         </div>
-        <h2 id="trackTitle" class="track-title">Nothing Playing</h2>
-        <p id="trackArtist" class="track-artist">Waiting for Spotify or system audio</p>
+        <h2 id="trackTitle" class="track-title"></h2>
+        <p id="trackArtist" class="track-artist"></p>
       </section>
 
       <!-- Master Sync Toggle -->
       <button id="syncBtn" type="button" class="sync-btn off">
-        <span>Lighting Sync</span>
-        <span id="syncPill" class="sync-pill mono">IDLE / OFF</span>
+        <span id="syncTitle"></span>
+        <span id="syncPill" class="sync-pill mono"></span>
       </button>
 
       <!-- Standard vs PAAAARTY -->
       <div class="preset-grid">
         <button id="presetStandard" type="button" class="preset-btn">
-          <span class="label">Standard</span>
-          <span class="hint">Auto AI &amp; adaptive</span>
+          <span id="stdLabel" class="label"></span>
+          <span id="stdHint" class="hint"></span>
         </button>
         <button id="presetParty" type="button" class="preset-btn party">
-          <span class="label">PAAAARTY</span>
-          <span class="hint">Concert stage rig</span>
+          <span id="partyLabel" class="label"></span>
+          <span id="partyHint" class="hint"></span>
         </button>
       </div>
 
       <!-- Brightness -->
       <section class="panel">
         <div class="section-head">
-          <span class="kicker">Brightness</span>
+          <span id="brightnessLabel" class="kicker"></span>
           <span id="brightnessVal" class="mono" style="font-size:12px;color:var(--text-primary);">85%</span>
         </div>
         <div class="slider-row">
@@ -480,7 +536,7 @@
       <!-- Effect Style -->
       <section class="panel">
         <div class="section-head">
-          <span class="kicker">Effect Style</span>
+          <span id="effectHeader" class="kicker"></span>
         </div>
         <div id="effectGrid" class="chip-grid"></div>
       </section>
@@ -488,8 +544,8 @@
       <!-- Mood Override -->
       <section class="panel">
         <div class="section-head">
-          <span class="kicker">Mood</span>
-          <span id="activeMoodLabel" class="mono" style="font-size:11px;color:var(--text-secondary);">CHILL</span>
+          <span id="moodHeader" class="kicker"></span>
+          <span id="activeMoodLabel" class="mono" style="font-size:11px;color:var(--text-secondary);"></span>
         </div>
         <div id="moodGrid" class="chip-grid three"></div>
       </section>
@@ -499,25 +555,153 @@
   <script>
     (function () {
       const TOKEN_KEY = "lumaflow_remote_token";
-      const EFFECTS = [
-        { id: "auto", label: "Auto" },
-        { id: "magnitude", label: "Magnitude" },
-        { id: "frequency_bands", label: "Freq Bands" },
-        { id: "energy", label: "Energy" },
-        { id: "beat_pulse", label: "Beat Pulse" },
-        { id: "wavelength", label: "Wavelength" },
-        { id: "kinetic_wave", label: "Kinetic Wave" }
+
+      const I18N = {
+        cs: {
+          lock: "Odhlásit",
+          locked: "ZAMČENO",
+          syncing: "PŘIPOJUJI",
+          live: "ŽIVĚ",
+          offline: "OFFLINE",
+          authKicker: "Lokální přístup",
+          authTitle: "Zadejte PIN",
+          authSub: "Zadejte 4–8místný PIN zobrazený v nastavení desktopové aplikace LumaFlow.",
+          connect: "Připojit",
+          errInvalidPin: "Neplatný PIN.",
+          errConn: "Chyba připojení.",
+          errHost: "Nelze se spojit s LumaFlow.",
+          errExpired: "PIN vypršel nebo byl změněn. Zadejte prosím PIN znovu.",
+          errPinChanged: "PIN byl na PC změněn. Přihlaste se znovu.",
+          nowPlaying: "PRÁVĚ HRAJE",
+          paused: "POZASTAVENO",
+          smtcReady: "SMTC PŘIPRAVENO",
+          nothingPlaying: "Nic nehraje",
+          waitingAudio: "Čekám na Spotify nebo systémové audio",
+          syncTitle: "Synchronizace světel",
+          syncOn: "SYNC ZAPNUTO",
+          syncOff: "IDLE / OFF",
+          stdLabel: "Standard",
+          stdHint: "Auto AI & adaptivní",
+          partyLabel: "PAAAARTY",
+          partyHint: "Koncertní show",
+          brightness: "Jas",
+          effectHeader: "Styl efektu",
+          moodHeader: "Nálada",
+          zhCountdown: "ZERO HOUR · ODPOČET",
+          zhShow: "ZERO HOUR · OSLAVA",
+          zhCancel: "Zrušit Zero Hour",
+          effects: {
+            auto: "Auto efekt",
+            magnitude: "Magnitude",
+            frequency_bands: "Pásma FFT",
+            energy: "Energy",
+            beat_pulse: "Beat Pulse",
+            wavelength: "Wavelength",
+            kinetic_wave: "Kinetic Wave"
+          },
+          moods: {
+            auto: "Auto AI",
+            chill: "Klidná",
+            wild: "Divoká",
+            party: "PAAAARTY",
+            euphoric: "Euforická",
+            dark: "Temná",
+            energetic: "Energická",
+            aggressive: "Agresivní",
+            focus: "Soustředění"
+          },
+          zhPresets: {
+            new_year_fireworks: "Novoroční ohňostroj",
+            epic_burst: "Epický výbuch",
+            golden_cascade: "Zlatá kaskáda",
+            strobe_finale: "Stroboskopické finále"
+          }
+        },
+        en: {
+          lock: "Lock",
+          locked: "LOCKED",
+          syncing: "SYNCING",
+          live: "LIVE",
+          offline: "OFFLINE",
+          authKicker: "Local Access",
+          authTitle: "Enter PIN",
+          authSub: "Enter the 4–8 digit PIN displayed in LumaFlow desktop settings.",
+          connect: "Connect",
+          errInvalidPin: "Invalid PIN.",
+          errConn: "Connection error.",
+          errHost: "Cannot reach LumaFlow host.",
+          errExpired: "PIN expired or changed. Please enter PIN again.",
+          errPinChanged: "PIN changed on desktop. Please sign in again.",
+          nowPlaying: "NOW PLAYING",
+          paused: "PAUSED",
+          smtcReady: "SMTC READY",
+          nothingPlaying: "Nothing Playing",
+          waitingAudio: "Waiting for Spotify or system audio",
+          syncTitle: "Lighting Sync",
+          syncOn: "SYNC ON",
+          syncOff: "IDLE / OFF",
+          stdLabel: "Standard",
+          stdHint: "Auto AI & adaptive",
+          partyLabel: "PAAAARTY",
+          partyHint: "Concert stage rig",
+          brightness: "Brightness",
+          effectHeader: "Effect Style",
+          moodHeader: "Mood",
+          zhCountdown: "ZERO HOUR · COUNTDOWN",
+          zhShow: "ZERO HOUR · CELEBRATION",
+          zhCancel: "Cancel Zero Hour",
+          effects: {
+            auto: "Auto",
+            magnitude: "Magnitude",
+            frequency_bands: "Freq Bands",
+            energy: "Energy",
+            beat_pulse: "Beat Pulse",
+            wavelength: "Wavelength",
+            kinetic_wave: "Kinetic Wave"
+          },
+          moods: {
+            auto: "Auto AI",
+            chill: "Chill",
+            wild: "Wild",
+            party: "PAAAARTY",
+            euphoric: "Euphoric",
+            dark: "Dark",
+            energetic: "Energetic",
+            aggressive: "Aggressive",
+            focus: "Focus"
+          },
+          zhPresets: {
+            new_year_fireworks: "New Year Fireworks",
+            epic_burst: "Epic Burst",
+            golden_cascade: "Golden Cascade",
+            strobe_finale: "Strobe Finale"
+          }
+        }
+      };
+
+      const navLang = (navigator.language || "").toLowerCase();
+      let lang = navLang.startsWith("cs") || navLang.startsWith("sk") ? "cs" : "en";
+      const dict = () => I18N[lang] || I18N.en;
+
+      const EFFECT_IDS = [
+        "auto",
+        "magnitude",
+        "frequency_bands",
+        "energy",
+        "beat_pulse",
+        "wavelength",
+        "kinetic_wave"
       ];
-      const MOODS = [
-        { id: null, label: "Auto AI" },
-        { id: "chill", label: "Chill" },
-        { id: "wild", label: "Wild" },
-        { id: "party", label: "PAAAARTY" },
-        { id: "euphoric", label: "Euphoric" },
-        { id: "dark", label: "Dark" },
-        { id: "energetic", label: "Energetic" },
-        { id: "aggressive", label: "Aggressive" },
-        { id: "focus", label: "Focus" }
+      const MOOD_IDS = [
+        null,
+        "chill",
+        "wild",
+        "party",
+        "euphoric",
+        "dark",
+        "energetic",
+        "aggressive",
+        "focus"
       ];
 
       let token = localStorage.getItem(TOKEN_KEY) || "";
@@ -526,6 +710,7 @@
       let reconnectTimer = null;
       let brightnessTimer = null;
       let draggingBrightness = false;
+      let connStateKey = "offline";
 
       const $ = (id) => document.getElementById(id);
       const authView = $("authView");
@@ -540,32 +725,59 @@
       const effectGrid = $("effectGrid");
       const moodGrid = $("moodGrid");
 
-      EFFECTS.forEach((ef) => {
+      EFFECT_IDS.forEach((id) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "chip";
-        btn.dataset.effect = ef.id;
-        btn.textContent = ef.label;
-        btn.addEventListener("click", () => sendControl({ effect_style: ef.id }));
+        btn.dataset.effect = id;
+        btn.addEventListener("click", () => sendControl({ effect_style: id }));
         effectGrid.appendChild(btn);
       });
 
-      MOODS.forEach((m) => {
+      MOOD_IDS.forEach((id) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "chip";
-        btn.dataset.mood = m.id === null ? "auto" : m.id;
-        btn.textContent = m.label;
-        btn.addEventListener("click", () => sendControl({ mood_override: m.id }));
+        btn.dataset.mood = id === null ? "auto" : id;
+        btn.addEventListener("click", () => sendControl({ mood_override: id }));
         moodGrid.appendChild(btn);
       });
 
-      function setConn(online, label) {
-        connDot.className = "dot " + (online ? "live" : "offline");
-        connLabel.textContent = label;
+      function applyStaticLabels() {
+        const d = dict();
+        document.documentElement.lang = lang;
+        logoutBtn.textContent = d.lock;
+        $("authKicker").textContent = d.authKicker;
+        $("authTitle").textContent = d.authTitle;
+        $("authSub").textContent = d.authSub;
+        $("connectBtn").textContent = d.connect;
+        $("syncTitle").textContent = d.syncTitle;
+        $("stdLabel").textContent = d.stdLabel;
+        $("stdHint").textContent = d.stdHint;
+        $("partyLabel").textContent = d.partyLabel;
+        $("partyHint").textContent = d.partyHint;
+        $("brightnessLabel").textContent = d.brightness;
+        $("effectHeader").textContent = d.effectHeader;
+        $("moodHeader").textContent = d.moodHeader;
+        $("zhCancelBtn").textContent = d.zhCancel;
+
+        effectGrid.querySelectorAll(".chip").forEach((el) => {
+          el.textContent = d.effects[el.dataset.effect] || el.dataset.effect;
+        });
+        moodGrid.querySelectorAll(".chip").forEach((el) => {
+          el.textContent = d.moods[el.dataset.mood] || el.dataset.mood;
+        });
+
+        connLabel.textContent = d[connStateKey] || connStateKey.toUpperCase();
       }
 
-      function showAuth(msg) {
+      function setConn(online, key) {
+        connStateKey = key;
+        connDot.className = "dot " + (online ? "live" : "offline");
+        connLabel.textContent = dict()[key] || key.toUpperCase();
+      }
+
+      function showAuth(errKey) {
         clearReconnect();
         if (ws) {
           try { ws.close(); } catch (_) {}
@@ -576,8 +788,8 @@
         authView.classList.remove("hidden");
         controlView.classList.add("hidden");
         logoutBtn.classList.add("hidden");
-        setConn(false, "LOCKED");
-        authError.textContent = msg || "";
+        setConn(false, "locked");
+        authError.textContent = errKey ? (dict()[errKey] || errKey) : "";
         pinInput.value = "";
         setTimeout(() => pinInput.focus(), 50);
       }
@@ -604,14 +816,36 @@
 
       function renderState(s) {
         state = s;
+        if (s.language === "cs" || s.language === "en") {
+          if (lang !== s.language) {
+            lang = s.language;
+            applyStaticLabels();
+          }
+        }
+        const d = dict();
+
         if (s.accent_hex) {
           document.documentElement.style.setProperty("--accent", s.accent_hex);
         }
 
+        // Zero Hour banner (countdown or active celebration show)
+        const zhBanner = $("zhBanner");
+        if (s.zero_hour_state === "countdown" || s.zero_hour_state === "show") {
+          zhBanner.classList.remove("hidden");
+          $("zhKicker").textContent = s.zero_hour_state === "countdown" ? d.zhCountdown : d.zhShow;
+          $("zhPresetLabel").textContent = d.zhPresets[s.zero_hour_preset] || s.zero_hour_preset;
+          const rem = Math.max(0, Number(s.zero_hour_seconds_remaining || 0));
+          $("zhCounter").textContent = s.zero_hour_state === "countdown"
+            ? "T-" + String(rem).padStart(2, "0")
+            : String(rem) + "s";
+        } else {
+          zhBanner.classList.add("hidden");
+        }
+
         const np = s.now_playing || {};
-        $("playState").textContent = np.is_playing ? "NOW PLAYING" : (np.has_session ? "PAUSED" : "SMTC READY");
-        $("trackTitle").textContent = np.title || "Nothing Playing";
-        $("trackArtist").textContent = np.artist || "Waiting for Spotify or system audio";
+        $("playState").textContent = np.is_playing ? d.nowPlaying : (np.has_session ? d.paused : d.smtcReady);
+        $("trackTitle").textContent = np.title || d.nothingPlaying;
+        $("trackArtist").textContent = np.artist || d.waitingAudio;
         $("bpmLabel").textContent = np.bpm > 10 ? Math.round(np.bpm) + " BPM" : "-- BPM";
 
         const phaseBadge = $("phaseBadge");
@@ -620,7 +854,7 @@
 
         const syncBtn = $("syncBtn");
         syncBtn.className = "sync-btn " + (s.sync_enabled ? "on" : "off");
-        $("syncPill").textContent = s.sync_enabled ? "SYNC ON" : "IDLE / OFF";
+        $("syncPill").textContent = s.sync_enabled ? d.syncOn : d.syncOff;
 
         const isParty = s.mood_override === "party" || s.global_mode === "party";
         $("presetParty").className = "preset-btn party" + (isParty ? " active" : "");
@@ -640,7 +874,8 @@
         moodGrid.querySelectorAll(".chip").forEach((el) => {
           el.classList.toggle("active", el.dataset.mood === overrideKey);
         });
-        $("activeMoodLabel").textContent = String(s.active_mood || "chill").toUpperCase();
+        const moodKey = s.active_mood || "chill";
+        $("activeMoodLabel").textContent = (d.moods[moodKey] || moodKey).toUpperCase();
       }
 
       async function fetchState() {
@@ -648,7 +883,7 @@
           headers: { "X-Luma-Token": token }
         });
         if (res.status === 401) {
-          showAuth("PIN expired or changed. Please enter PIN again.");
+          showAuth("errExpired");
           return false;
         }
         if (!res.ok) return false;
@@ -673,7 +908,7 @@
             body: JSON.stringify(patch)
           });
           if (res.status === 401) {
-            showAuth("PIN changed. Please sign in again.");
+            showAuth("errPinChanged");
             return;
           }
           if (res.ok) {
@@ -687,7 +922,7 @@
         if (!token) return;
         const proto = location.protocol === "https:" ? "wss:" : "ws:";
         const url = proto + "//" + location.host + "/ws?token=" + encodeURIComponent(token);
-        setConn(false, "SYNCING");
+        setConn(false, "syncing");
 
         try {
           ws = new WebSocket(url);
@@ -696,12 +931,12 @@
           return;
         }
 
-        ws.onopen = () => setConn(true, "LIVE");
+        ws.onopen = () => setConn(true, "live");
         ws.onmessage = (ev) => {
           try {
             const msg = JSON.parse(ev.data);
             if (msg.type === "auth_invalid") {
-              showAuth("PIN changed on desktop. Please sign in again.");
+              showAuth("errPinChanged");
               return;
             }
             if (msg.type === "state") {
@@ -710,7 +945,7 @@
           } catch (_) {}
         };
         ws.onclose = () => {
-          setConn(false, "OFFLINE");
+          setConn(false, "offline");
           if (token) scheduleReconnect();
         };
         ws.onerror = () => {
@@ -738,12 +973,12 @@
             body: JSON.stringify({ pin })
           });
           if (res.status === 401) {
-            authError.textContent = "Invalid PIN.";
+            authError.textContent = dict().errInvalidPin;
             pinInput.select();
             return;
           }
           if (!res.ok) {
-            authError.textContent = "Connection error.";
+            authError.textContent = dict().errConn;
             return;
           }
           const data = await res.json();
@@ -753,11 +988,12 @@
           const ok = await fetchState();
           if (ok) connectWs();
         } catch (_) {
-          authError.textContent = "Cannot reach LumaFlow host.";
+          authError.textContent = dict().errHost;
         }
       });
 
       logoutBtn.addEventListener("click", () => showAuth(""));
+      $("zhCancelBtn").addEventListener("click", () => sendControl({ cancel_zero_hour: true }));
       $("syncBtn").addEventListener("click", () => {
         if (!state) return;
         sendControl({ sync_enabled: !state.sync_enabled });
@@ -778,7 +1014,8 @@
         }, 65);
       });
 
-      // Auto-login if a previously saved token is still valid
+      applyStaticLabels();
+
       (async function boot() {
         if (!token) {
           showAuth("");

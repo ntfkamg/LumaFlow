@@ -1,6 +1,7 @@
 use crate::ai_engine;
 use crate::drivers;
 use crate::state::{AppState, EffectStyle, LightMode, MoodKind, RgbColor, SongPhase};
+use crate::zero_hour::ZeroHourPreset;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -507,6 +508,7 @@ struct RemoteNowPlaying {
 struct RemoteStatePayload {
     #[serde(rename = "type")]
     kind: String,
+    language: String,
     sync_enabled: bool,
     global_mode: LightMode,
     mood_override: Option<MoodKind>,
@@ -516,6 +518,10 @@ struct RemoteStatePayload {
     palette_only: bool,
     beat_blackout: bool,
     accent_hex: String,
+    zero_hour_state: String,
+    zero_hour_enabled: bool,
+    zero_hour_seconds_remaining: i64,
+    zero_hour_preset: ZeroHourPreset,
     now_playing: RemoteNowPlaying,
 }
 
@@ -527,6 +533,7 @@ fn build_remote_state(app_state: &AppState) -> RemoteStatePayload {
     let cfg = app_state.config.read().clone();
     let media = app_state.media.read().clone();
     let mood = app_state.mood.read().clone();
+    let zh = app_state.zero_hour.current_status(&cfg.zero_hour_config);
 
     let accent = mood
         .palette
@@ -535,8 +542,15 @@ fn build_remote_state(app_state: &AppState) -> RemoteStatePayload {
         .copied()
         .unwrap_or(RgbColor::new(56, 189, 248));
 
+    let lang = match cfg.language.as_deref() {
+        Some("cs") => "cs".to_string(),
+        Some("en") => "en".to_string(),
+        _ => "en".to_string(),
+    };
+
     RemoteStatePayload {
         kind: "state".to_string(),
+        language: lang,
         sync_enabled: cfg.sync_enabled,
         global_mode: cfg.global_mode,
         mood_override: cfg.mood_override,
@@ -546,6 +560,10 @@ fn build_remote_state(app_state: &AppState) -> RemoteStatePayload {
         palette_only: cfg.palette_only,
         beat_blackout: cfg.beat_blackout,
         accent_hex: rgb_to_hex(accent),
+        zero_hour_state: zh.state,
+        zero_hour_enabled: zh.enabled,
+        zero_hour_seconds_remaining: zh.seconds_remaining,
+        zero_hour_preset: zh.preset,
         now_playing: RemoteNowPlaying {
             title: media.title,
             artist: media.artist,
@@ -585,6 +603,8 @@ struct RemoteControlPatch {
     mood_override: Option<Option<MoodKind>>,
     effect_style: Option<EffectStyle>,
     global_brightness: Option<f32>,
+    /// Allows cancelling an active Zero Hour countdown/show directly from mobile remote
+    cancel_zero_hour: Option<bool>,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -645,6 +665,16 @@ async fn handle_get_state(
 fn apply_control_patch(ctx: &ServerContext, patch: RemoteControlPatch) -> Result<RemoteStatePayload, String> {
     let mut mood_changed = false;
     let mut sync_turned_off = false;
+
+    if patch.cancel_zero_hour == Some(true) {
+        let cancelled_test = ctx.app_state.zero_hour.cancel_test();
+        if !cancelled_test {
+            ctx.app_state.config.write().zero_hour_config.enabled = false;
+        }
+        let persisted = ctx.app_state.config.read().zero_hour_config.clone();
+        let zh_status = ctx.app_state.zero_hour.current_status(&persisted);
+        let _ = ctx.app_handle.emit("lumaflow://zero-hour-status", &zh_status);
+    }
 
     {
         let mut cfg = ctx.app_state.config.write();

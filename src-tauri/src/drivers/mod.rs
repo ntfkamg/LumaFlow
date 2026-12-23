@@ -15,7 +15,10 @@ use crate::drivers::trust_gxt160::{
 };
 use crate::drivers::wled::WledDdpDriver;
 use crate::effects::EffectsEngine;
-use crate::state::{AppState, DeviceConfig, DeviceRuntimeStatus, DriverConfig, RgbColor};
+use crate::state::{
+    AppState, DeviceConfig, DeviceRuntimeStatus, DriverConfig, LightMode, RgbColor,
+};
+use crate::zero_hour::{AfterZeroHourAction, ZeroHourPhase, ZeroHourStatus};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -67,11 +70,59 @@ pub fn spawn_lighting_supervisor(state: Arc<AppState>, app_handle: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut workers: HashMap<String, ActiveWorker> = HashMap::new();
         let mut last_revision = 0u64;
+        let mut last_zh_status: Option<ZeroHourStatus> = None;
         let mut status_tick = tokio::time::interval(Duration::from_millis(250));
         status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         loop {
             status_tick.tick().await;
+
+            // Evaluate scheduled/test Zero Hour lifecycle & handle post-show actions
+            let persisted_zh = state.config.read().zero_hour_config.clone();
+            let (zh_status, finished_evt) = state.zero_hour.tick_supervisor(&persisted_zh);
+            if let Some((is_test, after_action, hold_color)) = finished_evt {
+                if !is_test {
+                    info!(
+                        "Zero Hour finished -> executing after_action={:?} and disabling repeat",
+                        after_action
+                    );
+                    let mut release_hid = false;
+                    {
+                        let mut cfg = state.config.write();
+                        cfg.zero_hour_config.enabled = false;
+                        match after_action {
+                            AfterZeroHourAction::ReturnToSync => {}
+                            AfterZeroHourAction::StayOff => {
+                                cfg.sync_enabled = false;
+                                release_hid = true;
+                            }
+                            AfterZeroHourAction::AmbientHold => {
+                                cfg.sync_enabled = true;
+                                cfg.global_mode = LightMode::Static;
+                                cfg.global_use_album_color = false;
+                                cfg.global_static_color = hold_color;
+                                cfg.global_brightness = cfg.global_brightness.min(0.45);
+                            }
+                        }
+                    }
+                    if release_hid {
+                        hyperx::release_all_hyperx_devices();
+                        trust_gxt160::release_all_trust_gxt160_devices();
+                    }
+                    let _ = state.save_config();
+                    let updated_cfg = state.config.read().clone();
+                    let _ = app_handle.emit("lumaflow://config-update", &updated_cfg);
+                } else {
+                    info!("Zero Hour 10s test run completed");
+                }
+                let _ = app_handle.emit("lumaflow://zero-hour-status", &zh_status);
+                state.notify_remote_state();
+                last_zh_status = Some(zh_status);
+            } else if last_zh_status.as_ref() != Some(&zh_status) {
+                let _ = app_handle.emit("lumaflow://zero-hour-status", &zh_status);
+                state.notify_remote_state();
+                last_zh_status = Some(zh_status);
+            }
 
             let rev = state.current_config_revision();
             if rev != last_revision {
@@ -241,8 +292,8 @@ async fn run_wled_worker(
     let mut packets_sent = 0u64;
 
     loop {
-        // Strict startup / Idle guard: NEVER connect or transmit packets while sync is Idle/Off
-        if !state.is_sync_active() {
+        // Strict startup / Idle guard: NEVER connect or transmit packets while both sync & Zero Hour are Idle/Off
+        if !state.should_drive_lights() {
             state.update_device_status(DeviceRuntimeStatus {
                 id: device_id.clone(),
                 connected: false,
@@ -295,7 +346,7 @@ async fn run_wled_worker(
             };
             let global = state.config.read().clone();
 
-            if !state.is_sync_active() {
+            if !state.should_drive_lights() {
                 if was_sync_enabled {
                     let calm = state
                         .mood
@@ -321,19 +372,35 @@ async fn run_wled_worker(
             }
             was_sync_enabled = true;
 
-            let audio = state.latest_audio.read().clone();
-            let mood = state.mood.read().clone();
-            let media = state.media.read().clone();
-
-            let pixels = effects.render_device_pixels(
-                &device,
-                led_count.max(1) as usize,
-                &audio,
-                &mood,
-                &media,
-                &global,
-                dt,
-            );
+            // Zero Hour absolute priority override over music & AI engine
+            let (pixels, zh_tag) = if let Some((zh_pixels, zh_phase, secs_rem)) =
+                state.zero_hour.render_override_pixels(
+                    &global.zero_hour_config,
+                    led_count.max(1) as usize,
+                    device.brightness,
+                    global.global_brightness,
+                ) {
+                let tag = match zh_phase {
+                    ZeroHourPhase::Countdown => Some(format!("ZERO HOUR T-{secs_rem}")),
+                    ZeroHourPhase::Show => Some("ZERO HOUR SHOW".to_string()),
+                    _ => None,
+                };
+                (zh_pixels, tag)
+            } else {
+                let audio = state.latest_audio.read().clone();
+                let mood = state.mood.read().clone();
+                let media = state.media.read().clone();
+                let rendered = effects.render_device_pixels(
+                    &device,
+                    led_count.max(1) as usize,
+                    &audio,
+                    &mood,
+                    &media,
+                    &global,
+                    dt,
+                );
+                (rendered, None)
+            };
             let avg = EffectsEngine::average_color(&pixels);
 
             match driver.send_frame(&pixels).await {
@@ -350,7 +417,7 @@ async fn run_wled_worker(
                     state.update_device_status(DeviceRuntimeStatus {
                         id: device_id.clone(),
                         connected: true,
-                        status_text: format!("DDP Stream ({ip}:{port})"),
+                        status_text: zh_tag.unwrap_or_else(|| format!("DDP Stream ({ip}:{port})")),
                         last_error: None,
                         fps_actual: measured_fps,
                         last_color: avg,
@@ -392,8 +459,8 @@ async fn run_hue_worker(
     let channels = channel_count.clamp(1, 20) as usize;
 
     loop {
-        // Strict startup / Idle guard: NEVER open Hue DTLS Entertainment session while sync is Idle/Off
-        if !state.is_sync_active() {
+        // Strict startup / Idle guard: NEVER open Hue DTLS Entertainment session while sync & Zero Hour are Idle/Off
+        if !state.should_drive_lights() {
             state.update_device_status(DeviceRuntimeStatus {
                 id: device_id.clone(),
                 connected: false,
@@ -467,7 +534,7 @@ async fn run_hue_worker(
             };
             let global = state.config.read().clone();
 
-            if !state.is_sync_active() {
+            if !state.should_drive_lights() {
                 if was_sync_enabled {
                     let calm = state
                         .mood
@@ -494,19 +561,35 @@ async fn run_hue_worker(
             }
             was_sync_enabled = true;
 
-            let audio = state.latest_audio.read().clone();
-            let mood = state.mood.read().clone();
-            let media = state.media.read().clone();
-
-            let ch_colors = effects.render_device_pixels(
-                &device,
-                channels,
-                &audio,
-                &mood,
-                &media,
-                &global,
-                dt,
-            );
+            // Zero Hour absolute priority override over music & AI engine
+            let (ch_colors, zh_tag) = if let Some((zh_pixels, zh_phase, secs_rem)) =
+                state.zero_hour.render_override_pixels(
+                    &global.zero_hour_config,
+                    channels,
+                    device.brightness,
+                    global.global_brightness,
+                ) {
+                let tag = match zh_phase {
+                    ZeroHourPhase::Countdown => Some(format!("ZERO HOUR T-{secs_rem}")),
+                    ZeroHourPhase::Show => Some("ZERO HOUR SHOW".to_string()),
+                    _ => None,
+                };
+                (zh_pixels, tag)
+            } else {
+                let audio = state.latest_audio.read().clone();
+                let mood = state.mood.read().clone();
+                let media = state.media.read().clone();
+                let rendered = effects.render_device_pixels(
+                    &device,
+                    channels,
+                    &audio,
+                    &mood,
+                    &media,
+                    &global,
+                    dt,
+                );
+                (rendered, None)
+            };
             let avg = EffectsEngine::average_color(&ch_colors);
 
             match driver.send_channels(&ch_colors).await {
@@ -523,7 +606,7 @@ async fn run_hue_worker(
                     state.update_device_status(DeviceRuntimeStatus {
                         id: device_id.clone(),
                         connected: true,
-                        status_text: "DTLS/UDP :2100".to_string(),
+                        status_text: zh_tag.unwrap_or_else(|| "DTLS/UDP :2100".to_string()),
                         last_error: None,
                         fps_actual: measured_fps,
                         last_color: avg,
@@ -563,8 +646,8 @@ async fn run_aqara_worker(
     let mut packets_sent = 0u64;
 
     loop {
-        // Strict startup / Idle guard: NEVER connect HA WebSocket or send Zigbee commands while sync is Idle/Off
-        if !state.is_sync_active() {
+        // Strict startup / Idle guard: NEVER connect HA WebSocket or send Zigbee commands while sync & Zero Hour are Idle/Off
+        if !state.should_drive_lights() {
             state.update_device_status(DeviceRuntimeStatus {
                 id: device_id.clone(),
                 connected: false,
@@ -622,6 +705,7 @@ async fn run_aqara_worker(
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_frame = Instant::now();
+        let mut last_zh_stage: Option<u32> = None;
 
         loop {
             tick.tick().await;
@@ -634,7 +718,7 @@ async fn run_aqara_worker(
                 return;
             };
             let global = state.config.read().clone();
-            if !state.is_sync_active() {
+            if !state.should_drive_lights() {
                 driver.close().await;
                 state.update_device_status(DeviceRuntimeStatus {
                     id: device_id.clone(),
@@ -648,27 +732,62 @@ async fn run_aqara_worker(
                 break;
             }
 
-            let audio = state.latest_audio.read().clone();
-            let mood = state.mood.read().clone();
-            let media = state.media.read().clone();
+            // Zigbee-safe Zero Hour milestone override (avoids flooding Zigbee during rapid countdown flashes)
+            let (ambient, brightness, should_send, zh_tag) = if let Some((
+                stage_id,
+                zh_color,
+                zh_bright,
+                zh_phase,
+            )) = state.zero_hour.render_aqara_keyframe(
+                &global.zero_hour_config,
+                device.brightness,
+                global.global_brightness,
+            ) {
+                let stage_changed = last_zh_stage != Some(stage_id);
+                let tag = match zh_phase {
+                    ZeroHourPhase::Countdown => Some("ZERO HOUR (Zigbee-safe)".to_string()),
+                    ZeroHourPhase::Show => Some("ZERO HOUR SHOW".to_string()),
+                    _ => None,
+                };
+                (zh_color, zh_bright, stage_changed, tag)
+            } else {
+                last_zh_stage = None;
+                let audio = state.latest_audio.read().clone();
+                let mood = state.mood.read().clone();
+                let media = state.media.read().clone();
+                let pixels =
+                    effects.render_device_pixels(&device, 1, &audio, &mood, &media, &global, dt);
+                let fallback = pixels.first().copied().unwrap_or_default();
+                let amb = effects.smoothed_ambient_color(&device_id, fallback);
+                let bright = (device.brightness * global.global_brightness).clamp(0.05, 1.0);
+                (amb, bright, true, None)
+            };
 
-            let pixels = effects.render_device_pixels(&device, 1, &audio, &mood, &media, &global, dt);
-            let fallback = pixels.first().copied().unwrap_or_default();
-            let ambient = effects.smoothed_ambient_color(&device_id, fallback);
-            let brightness = (device.brightness * global.global_brightness).clamp(0.05, 1.0);
+            if !should_send {
+                continue;
+            }
 
             match driver.maybe_send_color(ambient, brightness).await {
                 Ok(dispatched) => {
                     if dispatched {
                         packets_sent += 1;
+                        if let Some((stage_id, _, _, _)) = state.zero_hour.render_aqara_keyframe(
+                            &global.zero_hour_config,
+                            device.brightness,
+                            global.global_brightness,
+                        ) {
+                            last_zh_stage = Some(stage_id);
+                        }
                     }
                     state.update_device_status(DeviceRuntimeStatus {
                         id: device_id.clone(),
                         connected: true,
-                        status_text: format!(
-                            "HA WS ({:.1}s Zigbee limit)",
-                            min_interval_ms.max(1500) as f32 / 1000.0
-                        ),
+                        status_text: zh_tag.unwrap_or_else(|| {
+                            format!(
+                                "HA WS ({:.1}s Zigbee limit)",
+                                min_interval_ms.max(1500) as f32 / 1000.0
+                            )
+                        }),
                         last_error: None,
                         fps_actual: 1000.0 / min_interval_ms.max(1500) as f32,
                         last_color: ambient,
@@ -715,9 +834,9 @@ async fn run_hyperx_worker(
             release_hyperx_device(&device_id);
             return;
         };
-        let sync_enabled = state.is_sync_active();
+        let sync_enabled = state.should_drive_lights();
 
-        // Safety guarantee: NEVER hold an open USB HID handle when sync or device is disabled!
+        // Safety guarantee: NEVER hold an open USB HID handle when sync/Zero Hour or device is disabled!
         if !sync_enabled || !device.enabled {
             release_hyperx_device(&device_id);
             state.update_device_status(DeviceRuntimeStatus {
@@ -785,7 +904,7 @@ async fn run_hyperx_worker(
             };
             let global = state.config.read().clone();
 
-            if !global.sync_enabled || !device.enabled {
+            if !state.should_drive_lights() || !device.enabled {
                 release_hyperx_device(&device_id);
                 state.update_device_status(DeviceRuntimeStatus {
                     id: device_id.clone(),
@@ -799,19 +918,35 @@ async fn run_hyperx_worker(
                 break;
             }
 
-            let audio = state.latest_audio.read().clone();
-            let mood = state.mood.read().clone();
-            let media = state.media.read().clone();
-
-            let pixels = effects.render_device_pixels(
-                &device,
-                effective_cols,
-                &audio,
-                &mood,
-                &media,
-                &global,
-                dt,
-            );
+            // Zero Hour absolute priority override over music & AI engine
+            let (pixels, zh_tag) = if let Some((zh_pixels, zh_phase, secs_rem)) =
+                state.zero_hour.render_override_pixels(
+                    &global.zero_hour_config,
+                    effective_cols,
+                    device.brightness,
+                    global.global_brightness,
+                ) {
+                let tag = match zh_phase {
+                    ZeroHourPhase::Countdown => Some(format!("ZERO HOUR T-{secs_rem}")),
+                    ZeroHourPhase::Show => Some("ZERO HOUR SHOW".to_string()),
+                    _ => None,
+                };
+                (zh_pixels, tag)
+            } else {
+                let audio = state.latest_audio.read().clone();
+                let mood = state.mood.read().clone();
+                let media = state.media.read().clone();
+                let rendered = effects.render_device_pixels(
+                    &device,
+                    effective_cols,
+                    &audio,
+                    &mood,
+                    &media,
+                    &global,
+                    dt,
+                );
+                (rendered, None)
+            };
             let avg = EffectsEngine::average_color(&pixels);
 
             let slot_clone = Arc::clone(&slot);
@@ -838,7 +973,7 @@ async fn run_hyperx_worker(
                     state.update_device_status(DeviceRuntimeStatus {
                         id: device_id.clone(),
                         connected: true,
-                        status_text: format!("USB HID ({product_name})"),
+                        status_text: zh_tag.unwrap_or_else(|| format!("USB HID ({product_name})")),
                         last_error: None,
                         fps_actual: measured_fps,
                         last_color: avg,
@@ -887,9 +1022,9 @@ async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u
             release_trust_gxt160_device(&device_id);
             return;
         };
-        let sync_enabled = state.is_sync_active();
+        let sync_enabled = state.should_drive_lights();
 
-        // Safety guarantee: NEVER hold an open USB HID handle when sync or device is disabled!
+        // Safety guarantee: NEVER hold an open USB HID handle when sync/Zero Hour or device is disabled!
         if !sync_enabled || !device.enabled {
             release_trust_gxt160_device(&device_id);
             state.update_device_status(DeviceRuntimeStatus {
@@ -957,7 +1092,7 @@ async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u
             };
             let global = state.config.read().clone();
 
-            if !global.sync_enabled || !device.enabled {
+            if !state.should_drive_lights() || !device.enabled {
                 release_trust_gxt160_device(&device_id);
                 state.update_device_status(DeviceRuntimeStatus {
                     id: device_id.clone(),
@@ -971,13 +1106,28 @@ async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u
                 break;
             }
 
-            let audio = state.latest_audio.read().clone();
-            let mood = state.mood.read().clone();
-            let media = state.media.read().clone();
-
-            // Render single-zone dominant RGB color for the Trust GXT 160 mouse
-            let pixels =
-                effects.render_device_pixels(&device, 1, &audio, &mood, &media, &global, dt);
+            // Zero Hour override (still strictly rate-limited by TrustGxt160Driver <= 15 FPS)
+            let (pixels, zh_tag) = if let Some((zh_pixels, zh_phase, secs_rem)) =
+                state.zero_hour.render_override_pixels(
+                    &global.zero_hour_config,
+                    1,
+                    device.brightness,
+                    global.global_brightness,
+                ) {
+                let tag = match zh_phase {
+                    ZeroHourPhase::Countdown => Some(format!("ZERO HOUR T-{secs_rem}")),
+                    ZeroHourPhase::Show => Some("ZERO HOUR SHOW".to_string()),
+                    _ => None,
+                };
+                (zh_pixels, tag)
+            } else {
+                let audio = state.latest_audio.read().clone();
+                let mood = state.mood.read().clone();
+                let media = state.media.read().clone();
+                let rendered =
+                    effects.render_device_pixels(&device, 1, &audio, &mood, &media, &global, dt);
+                (rendered, None)
+            };
             let color = EffectsEngine::average_color(&pixels);
 
             let slot_clone = Arc::clone(&slot);
@@ -1006,7 +1156,9 @@ async fn run_trust_gxt160_worker(state: Arc<AppState>, device_id: String, fps: u
                     state.update_device_status(DeviceRuntimeStatus {
                         id: device_id.clone(),
                         connected: true,
-                        status_text: format!("USB HID ({product_name}, limit {safe_fps} FPS)"),
+                        status_text: zh_tag.unwrap_or_else(|| {
+                            format!("USB HID ({product_name}, limit {safe_fps} FPS)")
+                        }),
                         last_error: None,
                         fps_actual: measured_fps,
                         last_color: color,

@@ -2,6 +2,7 @@ pub use crate::color::RgbColor;
 use crate::reccobeats::ReccoAudioFeatures;
 use crate::remote::RemoteSettings;
 use crate::track_profile::{ProfileSettings, TrackProfileStore};
+use crate::zero_hour::{ZeroHourConfig, ZeroHourDirector, ZeroHourStatus};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -442,6 +443,9 @@ pub struct AppConfig {
     /// Optional opt-in LAN remote control settings (defaults to enabled = false)
     #[serde(default)]
     pub remote_settings: RemoteSettings,
+    /// Optional scheduled Zero Hour countdown & celebration light override (defaults to enabled = false)
+    #[serde(default)]
+    pub zero_hour_config: ZeroHourConfig,
     #[serde(default)]
     pub devices: Vec<DeviceConfig>,
 }
@@ -471,6 +475,7 @@ impl Default for AppConfig {
             onnx_model_path: None,
             profile_settings: ProfileSettings::default(),
             remote_settings: RemoteSettings::default(),
+            zero_hour_config: ZeroHourConfig::default(),
             devices: Vec::new(),
         }
     }
@@ -523,6 +528,7 @@ pub struct AppSnapshot {
     pub mood: MoodState,
     pub ai_model_status: AiModelStatus,
     pub reccobeats_status: ReccoBeatsStatus,
+    pub zero_hour_status: ZeroHourStatus,
     pub device_statuses: HashMap<String, DeviceRuntimeStatus>,
     pub audio_active: bool,
     pub audio_device: String,
@@ -552,6 +558,7 @@ pub struct AppState {
     pub reccobeats_status: RwLock<ReccoBeatsStatus>,
     pub ai_model_status: RwLock<AiModelStatus>,
     pub profile_store: TrackProfileStore,
+    pub zero_hour: ZeroHourDirector,
     pub device_statuses: RwLock<HashMap<String, DeviceRuntimeStatus>>,
     pub latest_audio: RwLock<AudioTelemetry>,
     pub audio_tx: broadcast::Sender<AudioTelemetry>,
@@ -607,6 +614,7 @@ impl AppState {
             reccobeats_status: RwLock::new(ReccoBeatsStatus::default()),
             ai_model_status: RwLock::new(initial_model_status),
             profile_store,
+            zero_hour: ZeroHourDirector::new(),
             device_statuses: RwLock::new(statuses),
             latest_audio: RwLock::new(AudioTelemetry::default()),
             audio_tx,
@@ -623,8 +631,19 @@ impl AppState {
     }
 
     /// Returns `true` ONLY when startup config is confirmed AND user has `sync_enabled == true`.
+    #[allow(dead_code)]
     pub fn is_sync_active(&self) -> bool {
         self.sync_ready.load(Ordering::Acquire) && self.config.read().sync_enabled
+    }
+
+    /// Returns `true` when lighting workers should be actively driving hardware:
+    /// either normal music sync is active OR Zero Hour is actively in Countdown/Show override.
+    pub fn should_drive_lights(&self) -> bool {
+        if !self.sync_ready.load(Ordering::Acquire) {
+            return false;
+        }
+        let cfg = self.config.read();
+        cfg.sync_enabled || self.zero_hour.is_overriding(&cfg.zero_hour_config)
     }
 
     pub fn resolve_app_data_dir() -> PathBuf {
@@ -731,12 +750,15 @@ impl AppState {
 
     pub fn snapshot(&self) -> AppSnapshot {
         let audio = self.latest_audio.read();
+        let cfg = self.config.read().clone();
+        let zero_hour_status = self.zero_hour.current_status(&cfg.zero_hour_config);
         AppSnapshot {
-            config: self.config.read().clone(),
+            config: cfg,
             media: self.media.read().clone(),
             mood: self.mood.read().clone(),
             ai_model_status: self.ai_model_status.read().clone(),
             reccobeats_status: self.reccobeats_status.read().clone(),
+            zero_hour_status,
             device_statuses: self.device_statuses.read().clone(),
             audio_active: audio.active,
             audio_device: audio.device_name.clone(),

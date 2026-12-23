@@ -12,6 +12,7 @@ import AiModelModal from "./components/AiModelModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
 import TrackProfilesModal from "./components/TrackProfilesModal.vue";
 import RemoteControlModal from "./components/RemoteControlModal.vue";
+import ZeroHourModal from "./components/ZeroHourModal.vue";
 import { useLumaFlowState } from "./composables/useLumaFlowState";
 import { useAudioTelemetry } from "./composables/useAudioTelemetry";
 import { useDevices } from "./composables/useDevices";
@@ -28,6 +29,7 @@ const spectrumShockwaveRef = ref<HTMLElement | null>(null);
 const partySlamRef = ref<HTMLElement | null>(null);
 const profilesModalOpen = ref(false);
 const remoteModalOpen = ref(false);
+const zeroHourModalOpen = ref(false);
 const remoteRunning = ref(false);
 
 const {
@@ -36,6 +38,7 @@ const {
   mood,
   aiModelStatus,
   reccobeatsStatus,
+  zeroHourStatus,
   deviceStatuses,
   aiModalOpen,
   primaryAccent,
@@ -203,11 +206,13 @@ onBeforeUnmount(() => {
       :is-updating="isUpdating"
       :update-progress="updateProgress"
       :remote-running="remoteRunning"
+      :zero-hour-status="zeroHourStatus"
       @select-audio-source="selectAudioSource"
       @refresh-audio-sources="refreshAudioSources"
       @open-updater="openUpdaterModal"
       @open-profiles="profilesModalOpen = true"
       @open-remote="remoteModalOpen = true"
+      @open-zero-hour="zeroHourModalOpen = true"
     />
 
     <!-- Open Editorial Workspace divided by 1px Hairline Rules -->
@@ -346,5 +351,11 @@ onBeforeUnmount(() => {
     :open="remoteModalOpen"
     @close="remoteModalOpen = false"
     @status-changed="(running) => (remoteRunning = running)"
+  />
+
+  <ZeroHourModal
+    :open="zeroHourModalOpen"
+    :status="zeroHourStatus"
+    @close="zeroHourModalOpen = false"
   />
 </template>

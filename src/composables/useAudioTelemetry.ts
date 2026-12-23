@@ -11,13 +11,14 @@ import type {
   MediaState,
   MoodState,
   ReccoBeatsStatus,
+  ZeroHourStatus,
 } from "../types/lumaflow";
 import { useLumaFlowState } from "./useLumaFlowState";
 
 type FrameListener = (frame: AudioTelemetry) => void;
 
 export function useAudioTelemetry() {
-  const { config, media, mood, aiModelStatus, reccobeatsStatus, deviceStatuses } =
+  const { config, media, mood, aiModelStatus, reccobeatsStatus, zeroHourStatus, deviceStatuses } =
     useLumaFlowState();
 
   const audioActive = ref(false);
@@ -120,6 +121,9 @@ export function useAudioTelemetry() {
       }),
       await listen<AppConfig>("lumaflow://config-update", (e) => {
         config.value = e.payload;
+      }),
+      await listen<ZeroHourStatus>("lumaflow://zero-hour-status", (e) => {
+        zeroHourStatus.value = e.payload;
       })
     );
   }

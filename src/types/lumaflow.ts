@@ -233,6 +233,36 @@ export interface RemoteInfo {
   last_error: string | null;
 }
 
+export type ZeroHourPreset =
+  | "new_year_fireworks"
+  | "epic_burst"
+  | "golden_cascade"
+  | "strobe_finale";
+
+export type AfterZeroHourAction = "return_to_sync" | "stay_off" | "ambient_hold";
+
+export interface ZeroHourConfig {
+  enabled: boolean;
+  target_timestamp_ms: number;
+  countdown_seconds: number;
+  countdown_color: [number, number, number];
+  countdown_peak_color: [number, number, number];
+  background_brightness: number;
+  preset: ZeroHourPreset;
+  show_duration_seconds: number;
+  after_action: AfterZeroHourAction;
+}
+
+export interface ZeroHourStatus {
+  state: "idle" | "countdown" | "show" | string;
+  enabled: boolean;
+  is_test: boolean;
+  target_timestamp_ms: number;
+  seconds_remaining: number;
+  show_elapsed_secs: number;
+  preset: ZeroHourPreset;
+}
+
 export interface AiModelStatus {
   state: "not_downloaded" | "downloading" | "ready" | "error" | string;
   onnx_feature_enabled: boolean;
@@ -368,6 +398,7 @@ export interface AppConfig {
   onnx_model_path: string | null;
   profile_settings?: ProfileSettings;
   remote_settings?: RemoteSettings;
+  zero_hour_config?: ZeroHourConfig;
   devices: DeviceConfig[];
 }
 
@@ -377,6 +408,7 @@ export interface AppSnapshot {
   mood: MoodState;
   ai_model_status: AiModelStatus;
   reccobeats_status: ReccoBeatsStatus;
+  zero_hour_status: ZeroHourStatus;
   device_statuses: Record<string, DeviceRuntimeStatus>;
   audio_active: boolean;
   audio_device: string;

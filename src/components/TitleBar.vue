@@ -12,9 +12,10 @@ import {
   Smartphone,
   Speaker,
   Square,
+  Timer,
   X,
 } from "lucide-vue-next";
-import type { AudioAppSession } from "../types/lumaflow";
+import type { AudioAppSession, ZeroHourStatus } from "../types/lumaflow";
 import { useI18n } from "../i18n/useI18n";
 
 const { locale, t, setLocale } = useI18n();
@@ -34,6 +35,7 @@ const props = defineProps<{
   isUpdating?: boolean;
   updateProgress?: number;
   remoteRunning?: boolean;
+  zeroHourStatus?: ZeroHourStatus;
 }>();
 
 const emit = defineEmits<{
@@ -49,6 +51,7 @@ const emit = defineEmits<{
   (e: "open-updater"): void;
   (e: "open-profiles"): void;
   (e: "open-remote"): void;
+  (e: "open-zero-hour"): void;
 }>();
 
 const appWindow = getCurrentWindow();
@@ -322,6 +325,43 @@ onBeforeUnmount(() => {
       >
         <FileJson2 class="w-3.5 h-3.5" :stroke-width="1.5" />
         <span class="hidden md:inline">{{ t("nav.profiles") }}</span>
+      </button>
+
+      <!-- Zero Hour Scheduled Override Trigger -->
+      <button
+        type="button"
+        @click="emit('open-zero-hour')"
+        class="aether-control px-2.5 py-1.5 flex items-center gap-1.5 text-[11px] font-medium text-[var(--aether-text-secondary)] hover:text-[var(--aether-text-primary)] cursor-pointer"
+        :style="
+          zeroHourStatus?.state === 'countdown' || zeroHourStatus?.state === 'show'
+            ? { borderColor: 'var(--aether-accent-rule)' }
+            : undefined
+        "
+        :title="t('nav.zeroHourTitle')"
+      >
+        <span
+          v-if="zeroHourStatus?.state === 'countdown' || zeroHourStatus?.state === 'show'"
+          class="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
+          :style="{ backgroundColor: 'var(--aether-accent)' }"
+        />
+        <span
+          v-else-if="zeroHourStatus?.enabled"
+          class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0"
+        />
+        <Timer class="w-3.5 h-3.5" :stroke-width="1.5" />
+        <span
+          v-if="zeroHourStatus?.state === 'countdown'"
+          class="font-mono-tech text-[var(--aether-text-primary)]"
+        >
+          T-{{ String(Math.max(0, zeroHourStatus.seconds_remaining)).padStart(2, "0") }}
+        </span>
+        <span
+          v-else-if="zeroHourStatus?.state === 'show'"
+          class="font-mono-tech text-[var(--aether-text-primary)]"
+        >
+          00:00
+        </span>
+        <span v-else class="hidden md:inline">{{ t("nav.zeroHour") }}</span>
       </button>
 
       <!-- LAN Mobile Remote Trigger -->

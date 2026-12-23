@@ -8,6 +8,7 @@ mod remote;
 mod spotify;
 mod state;
 mod track_profile;
+mod zero_hour;
 
 use crate::drivers::hue::{HueEntertainmentArea, HuePairingResult};
 use crate::drivers::hyperx::HyperXDetectionInfo;
@@ -18,9 +19,10 @@ use crate::state::{
     DeviceConfig, EffectStyle, LightMode, MoodKind, RgbColor,
 };
 use crate::track_profile::{ProfileSettings, TrackProfileSummary};
+use crate::zero_hour::{ZeroHourConfig, ZeroHourStatus};
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tracing::{info, warn};
 
 #[tauri::command]
@@ -87,6 +89,7 @@ fn set_language(state: State<'_, Arc<AppState>>, language: String) -> Result<App
         cfg.language = Some(normalized);
     }
     state.save_config()?;
+    state.notify_remote_state();
     Ok(state.config.read().clone())
 }
 
@@ -653,6 +656,67 @@ fn regenerate_remote_pin(
     Ok(remote_ctrl.info(&updated))
 }
 
+#[tauri::command]
+fn get_zero_hour_config(state: State<'_, Arc<AppState>>) -> ZeroHourConfig {
+    state.config.read().zero_hour_config.clone()
+}
+
+#[tauri::command]
+fn set_zero_hour_config(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+    config: ZeroHourConfig,
+) -> Result<ZeroHourConfig, String> {
+    let clean = config.sanitized();
+    {
+        let mut cfg = state.config.write();
+        cfg.zero_hour_config = clean.clone();
+    }
+    state.save_config()?;
+    let updated_cfg = state.config.read().clone();
+    let status = state.zero_hour.current_status(&clean);
+    let _ = app_handle.emit("lumaflow://config-update", &updated_cfg);
+    let _ = app_handle.emit("lumaflow://zero-hour-status", &status);
+    state.notify_remote_state();
+    Ok(clean)
+}
+
+#[tauri::command]
+fn trigger_zero_hour_test(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+) -> ZeroHourStatus {
+    let base = state.config.read().zero_hour_config.clone();
+    let status = state.zero_hour.start_test(&base);
+    let _ = app_handle.emit("lumaflow://zero-hour-status", &status);
+    state.notify_remote_state();
+    info!("Zero Hour 10s test countdown triggered");
+    status
+}
+
+#[tauri::command]
+fn cancel_zero_hour(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+) -> Result<ZeroHourStatus, String> {
+    let cancelled_test = state.zero_hour.cancel_test();
+    if !cancelled_test {
+        {
+            let mut cfg = state.config.write();
+            cfg.zero_hour_config.enabled = false;
+        }
+        state.save_config()?;
+        let updated_cfg = state.config.read().clone();
+        let _ = app_handle.emit("lumaflow://config-update", &updated_cfg);
+    }
+    let persisted = state.config.read().zero_hour_config.clone();
+    let status = state.zero_hour.current_status(&persisted);
+    let _ = app_handle.emit("lumaflow://zero-hour-status", &status);
+    state.notify_remote_state();
+    info!("Zero Hour cancelled (was_test={cancelled_test})");
+    Ok(status)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _ = tracing_subscriber::fmt()
@@ -779,6 +843,10 @@ pub fn run() {
             set_remote_pin,
             regenerate_remote_pin,
             get_remote_info,
+            get_zero_hour_config,
+            set_zero_hour_config,
+            trigger_zero_hour_test,
+            cancel_zero_hour,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LumaFlow")
