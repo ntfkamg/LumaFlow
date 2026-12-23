@@ -1,6 +1,6 @@
 [package]
 name = "lumaflow"
-version = "0.7.0"
+version = "0.8.0"
 description = "LumaFlow - Real-time Audio Visualizer & Ambient Lighting Controller"
 authors = ["LumaFlow"]
 edition = "2024"
