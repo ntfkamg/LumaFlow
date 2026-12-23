@@ -248,6 +248,22 @@ export const cs = {
   "zeroHour.testStarted": "Spuštěn 10s testovací odpočet (váš naplánovaný čas zůstal nedotčen).",
   "zeroHour.cancelledFeedback": "Aktivní odpočet Zero Hour byl zrušen.",
   "zeroHour.invalidTime": "Zadejte prosím platné budoucí datum a čas.",
+  "zeroHour.overlaySection": "Fullscreen odpočet na monitorech",
+  "zeroHour.overlayEnableTitle": "Zobrazit fullscreen odpočet na všech monitorech",
+  "zeroHour.overlayEnableDesc": "Otevře čisté celoobrazovkové okno bez okrajů na každém připojeném monitoru s editorial animací po dosažení 00:00.",
+  "zeroHour.overlayLeadSeconds": "Zobrazit overlay předem (3–300 s)",
+  "zeroHour.overlayDismiss": "Ukončit",
+  "zeroHour.overlayEscHint": "Esc",
+  "zeroHour.overlayDismissTitle": "Zavřít overlay (světla poběží dál)",
+  "zeroHour.overlayZeroLabel": "ZERO HOUR",
+  "zeroHour.pickerDate": "Datum",
+  "zeroHour.pickerTime": "Čas (24h)",
+  "zeroHour.pickerHours": "Hod",
+  "zeroHour.pickerMinutes": "Min",
+  "zeroHour.pickerSeconds": "Sek",
+  "zeroHour.pickerToday": "Dnes",
+  "zeroHour.pickerWeekdays": "Po,Út,St,Čt,Pá,So,Ne",
+  "zeroHour.pickerMonths": "Leden,Únor,Březen,Duben,Květen,Červen,Červenec,Srpen,Září,Říjen,Listopad,Prosinec",
 } as const;
 
 export type I18nKey = keyof typeof cs;

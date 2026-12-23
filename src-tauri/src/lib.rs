@@ -22,8 +22,115 @@ use crate::track_profile::{ProfileSettings, TrackProfileSummary};
 use crate::zero_hour::{ZeroHourConfig, ZeroHourStatus};
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::{info, warn};
+
+const OVERLAY_LABEL_PREFIX: &str = "zero-hour-overlay-";
+
+/// Opens one borderless, always-on-top fullscreen Zero Hour overlay window on every connected monitor.
+pub fn open_zero_hour_overlays(app: &AppHandle) {
+    let monitors = match app.available_monitors() {
+        Ok(list) if !list.is_empty() => list,
+        Ok(_) => {
+            warn!("No monitors reported by available_monitors(); opening single fallback overlay");
+            Vec::new()
+        }
+        Err(e) => {
+            warn!("available_monitors() failed: {e}; opening single fallback overlay");
+            Vec::new()
+        }
+    };
+
+    if monitors.is_empty() {
+        let label = format!("{OVERLAY_LABEL_PREFIX}0");
+        if app.get_webview_window(&label).is_none() {
+            match WebviewWindowBuilder::new(
+                app,
+                &label,
+                WebviewUrl::App("index.html?overlay=zero-hour".into()),
+            )
+            .title("LumaFlow Zero Hour")
+            .decorations(false)
+            .transparent(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .fullscreen(true)
+            .focused(true)
+            .build()
+            {
+                Ok(_) => info!("Opened fallback Zero Hour overlay window"),
+                Err(e) => warn!("Failed creating fallback Zero Hour overlay window: {e}"),
+            }
+        }
+        return;
+    }
+
+    for (idx, monitor) in monitors.iter().enumerate() {
+        let label = format!("{OVERLAY_LABEL_PREFIX}{idx}");
+        if let Some(existing) = app.get_webview_window(&label) {
+            let _ = existing.show();
+            if idx == 0 {
+                let _ = existing.set_focus();
+            }
+            continue;
+        }
+
+        let pos = *monitor.position();
+        let size = *monitor.size();
+        let scale = monitor.scale_factor().max(0.5);
+        let logical_x = pos.x as f64 / scale;
+        let logical_y = pos.y as f64 / scale;
+        let logical_w = size.width as f64 / scale;
+        let logical_h = size.height as f64 / scale;
+
+        match WebviewWindowBuilder::new(
+            app,
+            &label,
+            WebviewUrl::App("index.html?overlay=zero-hour".into()),
+        )
+        .title("LumaFlow Zero Hour")
+        .decorations(false)
+        .transparent(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .position(logical_x, logical_y)
+        .inner_size(logical_w, logical_h)
+        .focused(idx == 0)
+        .build()
+        {
+            Ok(win) => {
+                // Pin exact physical monitor geometry so multi-DPI Windows 11 monitors cover 100% cleanly
+                let _ = win.set_position(tauri::Position::Physical(pos));
+                let _ = win.set_size(tauri::Size::Physical(size));
+                let _ = win.set_always_on_top(true);
+                info!(
+                    "Opened Zero Hour overlay '{label}' on monitor #{idx} ({}x{} at {},{})",
+                    size.width, size.height, pos.x, pos.y
+                );
+            }
+            Err(e) => {
+                warn!("Failed opening Zero Hour overlay '{label}' on monitor #{idx}: {e}");
+            }
+        }
+    }
+}
+
+/// Immediately closes all open `zero-hour-overlay-*` windows across all monitors.
+pub fn close_zero_hour_overlays(app: &AppHandle) {
+    let windows: Vec<_> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, _)| label.starts_with(OVERLAY_LABEL_PREFIX))
+        .collect();
+    for (label, win) in windows {
+        if let Err(e) = win.destroy() {
+            let _ = win.close();
+            warn!("Overlay '{label}' destroy fallback to close: {e}");
+        }
+    }
+}
 
 #[tauri::command]
 fn get_snapshot(state: State<'_, Arc<AppState>>) -> AppSnapshot {
@@ -672,9 +779,13 @@ fn set_zero_hour_config(
         let mut cfg = state.config.write();
         cfg.zero_hour_config = clean.clone();
     }
+    state.zero_hour.reset_overlay_dismissal();
     state.save_config()?;
     let updated_cfg = state.config.read().clone();
     let status = state.zero_hour.current_status(&clean);
+    if !status.overlay_active {
+        close_zero_hour_overlays(&app_handle);
+    }
     let _ = app_handle.emit("lumaflow://config-update", &updated_cfg);
     let _ = app_handle.emit("lumaflow://zero-hour-status", &status);
     state.notify_remote_state();
@@ -688,6 +799,9 @@ fn trigger_zero_hour_test(
 ) -> ZeroHourStatus {
     let base = state.config.read().zero_hour_config.clone();
     let status = state.zero_hour.start_test(&base);
+    if status.overlay_active {
+        open_zero_hour_overlays(&app_handle);
+    }
     let _ = app_handle.emit("lumaflow://zero-hour-status", &status);
     state.notify_remote_state();
     info!("Zero Hour 10s test countdown triggered");
@@ -700,6 +814,7 @@ fn cancel_zero_hour(
     app_handle: AppHandle,
 ) -> Result<ZeroHourStatus, String> {
     let cancelled_test = state.zero_hour.cancel_test();
+    close_zero_hour_overlays(&app_handle);
     if !cancelled_test {
         {
             let mut cfg = state.config.write();
@@ -715,6 +830,22 @@ fn cancel_zero_hour(
     state.notify_remote_state();
     info!("Zero Hour cancelled (was_test={cancelled_test})");
     Ok(status)
+}
+
+/// Closes ONLY the fullscreen multi-monitor overlays while allowing the Zero Hour
+/// lighting countdown/show to finish uninterrupted.
+#[tauri::command]
+fn dismiss_zero_hour_overlay(
+    state: State<'_, Arc<AppState>>,
+    app_handle: AppHandle,
+) -> ZeroHourStatus {
+    let persisted = state.config.read().zero_hour_config.clone();
+    state.zero_hour.dismiss_overlay(&persisted);
+    close_zero_hour_overlays(&app_handle);
+    let status = state.zero_hour.current_status(&persisted);
+    let _ = app_handle.emit("lumaflow://zero-hour-status", &status);
+    info!("Zero Hour fullscreen overlays dismissed by user (lights continue)");
+    status
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -847,11 +978,13 @@ pub fn run() {
             set_zero_hour_config,
             trigger_zero_hour_test,
             cancel_zero_hour,
+            dismiss_zero_hour_overlay,
         ])
         .build(tauri::generate_context!())
         .expect("error while building LumaFlow")
-        .run(move |_app_handle, event| {
+        .run(move |app_handle, event| {
             if let tauri::RunEvent::Exit | tauri::RunEvent::ExitRequested { .. } = event {
+                close_zero_hour_overlays(app_handle);
                 // Immediately shut down LAN remote (send mDNS goodbye & release TCP port)
                 remote_ctrl_exit.shutdown_sync();
                 // Guarantee all USB HID handles (HyperX & Trust GXT 160) are released on exit

@@ -93,9 +93,15 @@ const zeroHourStatus = ref<ZeroHourStatus>({
   state: "idle",
   enabled: false,
   is_test: false,
+  overlay_active: false,
   target_timestamp_ms: 0,
+  now_ms: 0,
   seconds_remaining: 0,
+  countdown_seconds: 10,
+  show_duration_seconds: 60,
   show_elapsed_secs: 0,
+  countdown_color: [255, 196, 92],
+  countdown_peak_color: [255, 255, 255],
   preset: "new_year_fireworks",
 });
 

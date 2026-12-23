@@ -668,6 +668,7 @@ fn apply_control_patch(ctx: &ServerContext, patch: RemoteControlPatch) -> Result
 
     if patch.cancel_zero_hour == Some(true) {
         let cancelled_test = ctx.app_state.zero_hour.cancel_test();
+        crate::close_zero_hour_overlays(&ctx.app_handle);
         if !cancelled_test {
             ctx.app_state.config.write().zero_hour_config.enabled = false;
         }

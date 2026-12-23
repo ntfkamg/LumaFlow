@@ -251,15 +251,23 @@ export interface ZeroHourConfig {
   preset: ZeroHourPreset;
   show_duration_seconds: number;
   after_action: AfterZeroHourAction;
+  overlay_enabled: boolean;
+  overlay_lead_seconds: number;
 }
 
 export interface ZeroHourStatus {
   state: "idle" | "countdown" | "show" | string;
   enabled: boolean;
   is_test: boolean;
+  overlay_active: boolean;
   target_timestamp_ms: number;
+  now_ms: number;
   seconds_remaining: number;
+  countdown_seconds: number;
+  show_duration_seconds: number;
   show_elapsed_secs: number;
+  countdown_color: [number, number, number];
+  countdown_peak_color: [number, number, number];
   preset: ZeroHourPreset;
 }
 

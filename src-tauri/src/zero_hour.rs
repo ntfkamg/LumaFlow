@@ -11,6 +11,10 @@ pub const MIN_SHOW_DURATION_SECONDS: u32 = 5;
 pub const MAX_SHOW_DURATION_SECONDS: u32 = 600;
 pub const DEFAULT_SHOW_DURATION_SECONDS: u32 = 60;
 
+pub const MIN_OVERLAY_LEAD_SECONDS: u32 = 3;
+pub const MAX_OVERLAY_LEAD_SECONDS: u32 = 300;
+pub const DEFAULT_OVERLAY_LEAD_SECONDS: u32 = 10;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ZeroHourPreset {
@@ -59,6 +63,20 @@ pub struct ZeroHourConfig {
     /// Behavior once the celebration finishes.
     #[serde(default)]
     pub after_action: AfterZeroHourAction,
+    /// Whether to open fullscreen countdown overlays on all connected monitors (default `true`).
+    #[serde(default = "default_overlay_enabled")]
+    pub overlay_enabled: bool,
+    /// Seconds before `target_timestamp_ms` to open fullscreen overlays (`3..=300`, default `10`).
+    #[serde(default = "default_overlay_lead_seconds")]
+    pub overlay_lead_seconds: u32,
+}
+
+fn default_overlay_enabled() -> bool {
+    true
+}
+
+fn default_overlay_lead_seconds() -> u32 {
+    DEFAULT_OVERLAY_LEAD_SECONDS
 }
 
 fn default_countdown_seconds() -> u32 {
@@ -89,6 +107,8 @@ impl Default for ZeroHourConfig {
             preset: ZeroHourPreset::NewYearFireworks,
             show_duration_seconds: DEFAULT_SHOW_DURATION_SECONDS,
             after_action: AfterZeroHourAction::ReturnToSync,
+            overlay_enabled: true,
+            overlay_lead_seconds: DEFAULT_OVERLAY_LEAD_SECONDS,
         }
     }
 }
@@ -101,6 +121,9 @@ impl ZeroHourConfig {
         self.show_duration_seconds = self
             .show_duration_seconds
             .clamp(MIN_SHOW_DURATION_SECONDS, MAX_SHOW_DURATION_SECONDS);
+        self.overlay_lead_seconds = self
+            .overlay_lead_seconds
+            .clamp(MIN_OVERLAY_LEAD_SECONDS, MAX_OVERLAY_LEAD_SECONDS);
         self.background_brightness = if self.background_brightness.is_finite() {
             self.background_brightness.clamp(0.0, 1.0)
         } else {
@@ -134,9 +157,15 @@ pub struct ZeroHourStatus {
     pub state: String,
     pub enabled: bool,
     pub is_test: bool,
+    pub overlay_active: bool,
     pub target_timestamp_ms: i64,
+    pub now_ms: i64,
     pub seconds_remaining: i64,
+    pub countdown_seconds: u32,
+    pub show_duration_seconds: u32,
     pub show_elapsed_secs: f32,
+    pub countdown_color: [u8; 3],
+    pub countdown_peak_color: [u8; 3],
     pub preset: ZeroHourPreset,
 }
 
@@ -146,9 +175,15 @@ impl Default for ZeroHourStatus {
             state: "idle".to_string(),
             enabled: false,
             is_test: false,
+            overlay_active: false,
             target_timestamp_ms: 0,
+            now_ms: 0,
             seconds_remaining: 0,
+            countdown_seconds: DEFAULT_COUNTDOWN_SECONDS,
+            show_duration_seconds: DEFAULT_SHOW_DURATION_SECONDS,
             show_elapsed_secs: 0.0,
+            countdown_color: default_countdown_color(),
+            countdown_peak_color: default_countdown_peak_color(),
             preset: ZeroHourPreset::NewYearFireworks,
         }
     }
@@ -314,10 +349,24 @@ impl WallClockAnchor {
     }
 }
 
+/// Evaluates whether the fullscreen multi-monitor overlay window should be open at `now_ms`.
+pub fn is_within_overlay_window(cfg: &ZeroHourConfig, now_ms: i64) -> bool {
+    let clean = cfg.clone().sanitized();
+    if !clean.enabled || !clean.overlay_enabled || clean.target_timestamp_ms <= 0 {
+        return false;
+    }
+    let lead_ms = (clean.overlay_lead_seconds as i64) * 1000;
+    let show_ms = (clean.show_duration_seconds as i64) * 1000;
+    let start_ms = clean.target_timestamp_ms - lead_ms;
+    let end_ms = clean.target_timestamp_ms + show_ms;
+    now_ms >= start_ms && now_ms < end_ms
+}
+
 /// Manages active Zero Hour override state (scheduled event OR temporary 10s test run).
 pub struct ZeroHourDirector {
     clock: RwLock<WallClockAnchor>,
     test_override: RwLock<Option<ZeroHourConfig>>,
+    overlay_dismissed_for_target: RwLock<Option<i64>>,
     last_status: RwLock<ZeroHourStatus>,
 }
 
@@ -326,6 +375,7 @@ impl ZeroHourDirector {
         Self {
             clock: RwLock::new(WallClockAnchor::new()),
             test_override: RwLock::new(None),
+            overlay_dismissed_for_target: RwLock::new(None),
             last_status: RwLock::new(ZeroHourStatus::default()),
         }
     }
@@ -343,6 +393,7 @@ impl ZeroHourDirector {
             anchor.sys_ms = now;
             anchor.mono = Instant::now();
         }
+        *self.overlay_dismissed_for_target.write() = None;
         let clean = base_cfg.clone().sanitized();
         let test_cfg = ZeroHourConfig {
             enabled: true,
@@ -354,6 +405,8 @@ impl ZeroHourDirector {
             preset: clean.preset,
             show_duration_seconds: clean.show_duration_seconds.clamp(8, 15),
             after_action: AfterZeroHourAction::ReturnToSync,
+            overlay_enabled: clean.overlay_enabled,
+            overlay_lead_seconds: 10,
         };
         *self.test_override.write() = Some(test_cfg.clone());
         self.compute_status(&test_cfg, true, now)
@@ -361,7 +414,21 @@ impl ZeroHourDirector {
 
     /// Cancels any active test run. Returns `true` if a test run was active and cancelled.
     pub fn cancel_test(&self) -> bool {
+        *self.overlay_dismissed_for_target.write() = None;
         self.test_override.write().take().is_some()
+    }
+
+    /// Marks the fullscreen overlay as dismissed for the current target timestamp while
+    /// allowing lighting countdown/show to keep running uninterrupted.
+    pub fn dismiss_overlay(&self, persisted: &ZeroHourConfig) {
+        let (cfg, _) = self.effective_config(persisted);
+        if cfg.target_timestamp_ms > 0 {
+            *self.overlay_dismissed_for_target.write() = Some(cfg.target_timestamp_ms);
+        }
+    }
+
+    pub fn reset_overlay_dismissal(&self) {
+        *self.overlay_dismissed_for_target.write() = None;
     }
 
     /// Returns the effective config currently governing Zero Hour (test override takes priority).
@@ -399,6 +466,7 @@ impl ZeroHourDirector {
             if is_test {
                 *self.test_override.write() = None;
             }
+            *self.overlay_dismissed_for_target.write() = None;
             let hold_color = RgbColor::new(
                 cfg.countdown_color[0],
                 cfg.countdown_color[1],
@@ -408,9 +476,15 @@ impl ZeroHourDirector {
                 state: "idle".to_string(),
                 enabled: if is_test { persisted.enabled } else { false },
                 is_test: false,
+                overlay_active: false,
                 target_timestamp_ms: if is_test { persisted.target_timestamp_ms } else { cfg.target_timestamp_ms },
+                now_ms: now,
                 seconds_remaining: 0,
+                countdown_seconds: cfg.countdown_seconds,
+                show_duration_seconds: cfg.show_duration_seconds,
                 show_elapsed_secs: 0.0,
+                countdown_color: cfg.countdown_color,
+                countdown_peak_color: cfg.countdown_peak_color,
                 preset: cfg.preset,
             };
             *self.last_status.write() = idle_status.clone();
@@ -423,13 +497,21 @@ impl ZeroHourDirector {
 
     fn compute_status(&self, cfg: &ZeroHourConfig, is_test: bool, now_ms: i64) -> ZeroHourStatus {
         let eval = evaluate_zero_hour(cfg, now_ms);
+        let dismissed = *self.overlay_dismissed_for_target.read() == Some(cfg.target_timestamp_ms);
+        let overlay_active = !dismissed && is_within_overlay_window(cfg, now_ms);
         let status = ZeroHourStatus {
             state: eval.phase.as_str().to_string(),
             enabled: cfg.enabled,
             is_test,
+            overlay_active,
             target_timestamp_ms: cfg.target_timestamp_ms,
+            now_ms,
             seconds_remaining: eval.seconds_remaining,
+            countdown_seconds: cfg.countdown_seconds,
+            show_duration_seconds: cfg.show_duration_seconds,
             show_elapsed_secs: eval.show_elapsed_secs,
+            countdown_color: cfg.countdown_color,
+            countdown_peak_color: cfg.countdown_peak_color,
             preset: cfg.preset,
         };
         *self.last_status.write() = status.clone();
@@ -922,5 +1004,32 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(evaluate_zero_hour(&cfg, system_now_ms()).phase, ZeroHourPhase::Idle);
+    }
+
+    #[test]
+    fn overlay_window_respects_lead_seconds_and_dismissal() {
+        let target = 1_800_000_000_000i64;
+        let cfg = ZeroHourConfig {
+            enabled: true,
+            target_timestamp_ms: target,
+            countdown_seconds: 10,
+            show_duration_seconds: 60,
+            overlay_enabled: true,
+            overlay_lead_seconds: 90,
+            ..Default::default()
+        };
+
+        assert!(!is_within_overlay_window(&cfg, target - 95_000));
+        assert!(is_within_overlay_window(&cfg, target - 90_000));
+        assert!(is_within_overlay_window(&cfg, target - 5_000));
+        assert!(is_within_overlay_window(&cfg, target + 30_000));
+        assert!(!is_within_overlay_window(&cfg, target + 60_000));
+
+        // Disabled overlay never opens
+        let cfg_off = ZeroHourConfig {
+            overlay_enabled: false,
+            ..cfg
+        };
+        assert!(!is_within_overlay_window(&cfg_off, target - 5_000));
     }
 }
