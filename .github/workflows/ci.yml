@@ -1,0 +1,45 @@
+name: CI & Warm Release Cache
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: ci-warm-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warm-windows-release-cache:
+    name: Build & Warm Windows Release Cache
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+          shared-key: "lumaflow-win-release"
+          cache-on-failure: true
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: Warm Rust release artifacts
+        run: cargo build --release --manifest-path src-tauri/Cargo.toml --features onnx

@@ -30,7 +30,9 @@ jobs:
       - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: "./src-tauri -> target"
+          workspaces: "src-tauri -> target"
+          shared-key: "lumaflow-win-release"
+          cache-on-failure: true
 
       - name: Install frontend dependencies
         run: npm ci
