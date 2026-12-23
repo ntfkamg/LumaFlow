@@ -19,14 +19,105 @@ use crate::state::{
     DeviceConfig, EffectStyle, LightMode, MoodKind, RgbColor,
 };
 use crate::track_profile::{ProfileSettings, TrackProfileSummary};
-use crate::zero_hour::{SavedMainWindowState, ZeroHourConfig, ZeroHourStatus};
+use crate::zero_hour::{SavedMainWindowState, SecondaryOverlayInfo, ZeroHourConfig, ZeroHourStatus};
 use std::sync::Arc;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tracing::{info, warn};
 
-/// Safely transitions the existing `main` window into fullscreen + always-on-top ONCE
-/// when Zero Hour enters its overlay window. Never creates new WebView2 windows at runtime.
+/// Creates one hidden pre-warmed overlay window (`zero-hour-overlay-{i}`) for each secondary
+/// monitor ONCE during `setup()` so runtime Zero Hour transitions NEVER call `.build()`
+/// (avoiding Windows WebView2 deadlocks completely).
+fn precreate_secondary_zero_hour_overlays(app: &AppHandle, state: &Arc<AppState>) {
+    let monitors = match app.available_monitors() {
+        Ok(list) => list,
+        Err(e) => {
+            warn!("Zero Hour: available_monitors() failed during setup: {e}");
+            return;
+        }
+    };
+    if monitors.len() <= 1 {
+        return;
+    }
+
+    // Identify the monitor currently hosting `main` (or fall back to primary / index 0)
+    let main_mon = app
+        .get_webview_window("main")
+        .and_then(|w| w.current_monitor().ok().flatten())
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let main_geom = main_mon.map(|m| (*m.position(), *m.size()));
+
+    let mut secondary_idx = 0usize;
+    let mut created = Vec::new();
+    let mut skipped_main = false;
+
+    for (idx, monitor) in monitors.iter().enumerate() {
+        let pos = *monitor.position();
+        let size = *monitor.size();
+
+        let is_main_monitor = match main_geom {
+            Some((mp, ms)) => !skipped_main && mp == pos && ms == size,
+            None => idx == 0,
+        };
+        if is_main_monitor {
+            skipped_main = true;
+            continue;
+        }
+
+        let label = format!("zero-hour-overlay-{secondary_idx}");
+        secondary_idx += 1;
+
+        let scale = monitor.scale_factor().max(0.5);
+        let logical_x = pos.x as f64 / scale;
+        let logical_y = pos.y as f64 / scale;
+        let logical_w = size.width as f64 / scale;
+        let logical_h = size.height as f64 / scale;
+
+        match WebviewWindowBuilder::new(
+            app,
+            &label,
+            WebviewUrl::App("index.html?overlay=zero-hour".into()),
+        )
+        .title("LumaFlow Zero Hour")
+        .visible(false)
+        .decorations(false)
+        .transparent(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .position(logical_x, logical_y)
+        .inner_size(logical_w, logical_h)
+        .build()
+        {
+            Ok(win) => {
+                // Pin exact physical monitor geometry for multi-DPI Windows 11 setups
+                let _ = win.set_position(tauri::Position::Physical(pos));
+                let _ = win.set_size(tauri::Size::Physical(size));
+                let _ = win.hide();
+                info!(
+                    "Pre-created hidden Zero Hour overlay '{label}' for secondary monitor ({}x{} at {},{})",
+                    size.width, size.height, pos.x, pos.y
+                );
+                created.push(SecondaryOverlayInfo {
+                    label,
+                    pos_x: pos.x,
+                    pos_y: pos.y,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+            Err(e) => {
+                warn!("Failed pre-creating secondary Zero Hour overlay '{label}': {e}");
+            }
+        }
+    }
+
+    state.zero_hour.register_secondary_overlays(created);
+}
+
+/// Safely transitions `main` into fullscreen + always-on-top AND reveals all pre-created
+/// secondary monitor overlay windows via `show()` ONLY (never builds windows at runtime).
 pub fn enter_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
     if !state.zero_hour.try_enter_overlay() {
         return;
@@ -35,6 +126,21 @@ pub fn enter_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
     let app_c = app.clone();
     let state_c = Arc::clone(state);
     if let Err(e) = app.run_on_main_thread(move || {
+        // 1. Reveal all pre-created secondary monitor overlays via show() only
+        for ov in state_c.zero_hour.secondary_overlays() {
+            if let Some(win) = app_c.get_webview_window(&ov.label) {
+                let _ = win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+                    ov.pos_x, ov.pos_y,
+                )));
+                let _ = win.set_size(tauri::Size::Physical(tauri::PhysicalSize::new(
+                    ov.width, ov.height,
+                )));
+                let _ = win.set_always_on_top(true);
+                let _ = win.show();
+            }
+        }
+
+        // 2. Switch primary `main` window to fullscreen + always-on-top
         if let Some(win) = app_c.get_webview_window("main") {
             let saved = SavedMainWindowState {
                 was_fullscreen: win.is_fullscreen().unwrap_or(false),
@@ -54,7 +160,7 @@ pub fn enter_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
                 }
             }
             let _ = win.set_focus();
-            info!("Zero Hour overlay entered fullscreen on main window");
+            info!("Zero Hour overlay entered fullscreen across all monitors");
         }
     }) {
         // Roll back guard if main-thread dispatch failed
@@ -63,7 +169,8 @@ pub fn enter_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
     }
 }
 
-/// Safely restores the `main` window from Zero Hour fullscreen back to its prior state ONCE.
+/// Safely restores `main` back to its prior window state AND hides all secondary overlays
+/// via `hide()` ONLY so they remain ready for future countdowns.
 pub fn exit_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
     if !state.zero_hour.try_exit_overlay() {
         return;
@@ -72,6 +179,15 @@ pub fn exit_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
     let app_c = app.clone();
     let state_c = Arc::clone(state);
     if let Err(e) = app.run_on_main_thread(move || {
+        // 1. Hide all pre-created secondary monitor overlays
+        for ov in state_c.zero_hour.secondary_overlays() {
+            if let Some(win) = app_c.get_webview_window(&ov.label) {
+                let _ = win.set_always_on_top(false);
+                let _ = win.hide();
+            }
+        }
+
+        // 2. Restore primary `main` window
         if let Some(win) = app_c.get_webview_window("main") {
             let saved = state_c.zero_hour.take_saved_window_state();
             let _ = win.set_always_on_top(false);
@@ -84,7 +200,7 @@ pub fn exit_zero_hour_fullscreen(app: &AppHandle, state: &Arc<AppState>) {
                     let _ = win.maximize();
                 }
             }
-            info!("Zero Hour overlay exited fullscreen and restored main window");
+            info!("Zero Hour overlay hidden on all monitors and main window restored");
         }
     }) {
         warn!("Zero Hour: run_on_main_thread(exit) failed: {e}");
@@ -860,6 +976,9 @@ pub fn run() {
             }
 
             let handle = app.handle().clone();
+            // Pre-create hidden overlay windows for all secondary monitors ONCE at startup
+            precreate_secondary_zero_hour_overlays(&handle, &app_state);
+
             audio::spawn_audio_engine(Arc::clone(&app_state));
             spotify::spawn_smtc_monitor(Arc::clone(&app_state), handle.clone());
             ai_engine::spawn_ai_engine(Arc::clone(&app_state), handle.clone());

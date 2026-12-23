@@ -17,13 +17,13 @@ const status = ref<ZeroHourStatus>(
   props.initialStatus
     ? { ...props.initialStatus }
     : {
-        state: "countdown",
-        enabled: true,
+        state: "idle",
+        enabled: false,
         is_test: false,
-        overlay_active: true,
-        target_timestamp_ms: Date.now() + 10_000,
-        now_ms: Date.now(),
-        seconds_remaining: 10,
+        overlay_active: false,
+        target_timestamp_ms: 0,
+        now_ms: 0,
+        seconds_remaining: 0,
         countdown_seconds: 10,
         show_duration_seconds: 60,
         show_elapsed_secs: 0,
@@ -39,11 +39,37 @@ let hostOffsetMs =
     ? props.initialStatus.now_ms - performance.now()
     : 0;
 
+function stopLoop() {
+  if (rafId !== 0) {
+    cancelAnimationFrame(rafId);
+    rafId = 0;
+  }
+  lastFrameTs = 0;
+  particles = [];
+  cascadePieces = [];
+  lastFireworkSpawn = -10;
+  isShowPhase.value = false;
+  pulseAmount.value = 0;
+}
+
+function ensureLoopState() {
+  if (status.value.overlay_active) {
+    if (rafId === 0) {
+      resizeCanvas();
+      lastFrameTs = 0;
+      rafId = requestAnimationFrame(loop);
+    }
+  } else {
+    stopLoop();
+  }
+}
+
 function syncHostClock(st: ZeroHourStatus) {
   status.value = st;
   if (st.now_ms > 0) {
     hostOffsetMs = st.now_ms - performance.now();
   }
+  ensureLoopState();
 }
 
 watch(
@@ -350,6 +376,10 @@ function resizeCanvas() {
 }
 
 function loop(ts: number) {
+  if (!status.value.overlay_active) {
+    stopLoop();
+    return;
+  }
   rafId = requestAnimationFrame(loop);
   if (document.hidden) return;
 
@@ -488,11 +518,11 @@ onMounted(async () => {
     })
   );
 
-  rafId = requestAnimationFrame(loop);
+  ensureLoopState();
 });
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId);
+  stopLoop();
   window.removeEventListener("resize", resizeCanvas);
   window.removeEventListener("keydown", handleKeyDown);
   while (unlisteners.length > 0) {

@@ -372,14 +372,25 @@ pub struct SavedMainWindowState {
     pub was_minimized: bool,
 }
 
+/// Pre-created hidden secondary monitor overlay window descriptor (created once in `setup()`).
+#[derive(Debug, Clone)]
+pub struct SecondaryOverlayInfo {
+    pub label: String,
+    pub pos_x: i32,
+    pub pos_y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Manages active Zero Hour override state (scheduled event OR temporary 10s test run).
 pub struct ZeroHourDirector {
     clock: RwLock<WallClockAnchor>,
     test_override: RwLock<Option<ZeroHourConfig>>,
     overlay_dismissed_for_target: RwLock<Option<i64>>,
-    /// Guards main-window fullscreen transitions so entering/exiting executes exactly once.
+    /// Guards main-window + secondary-overlay transitions so show/hide executes exactly once.
     overlay_window_active: AtomicBool,
     saved_window_state: Mutex<Option<SavedMainWindowState>>,
+    secondary_overlays: RwLock<Vec<SecondaryOverlayInfo>>,
     last_status: RwLock<ZeroHourStatus>,
 }
 
@@ -391,8 +402,17 @@ impl ZeroHourDirector {
             overlay_dismissed_for_target: RwLock::new(None),
             overlay_window_active: AtomicBool::new(false),
             saved_window_state: Mutex::new(None),
+            secondary_overlays: RwLock::new(Vec::new()),
             last_status: RwLock::new(ZeroHourStatus::default()),
         }
+    }
+
+    pub fn register_secondary_overlays(&self, overlays: Vec<SecondaryOverlayInfo>) {
+        *self.secondary_overlays.write() = overlays;
+    }
+
+    pub fn secondary_overlays(&self) -> Vec<SecondaryOverlayInfo> {
+        self.secondary_overlays.read().clone()
     }
 
     /// Atomically transitions `overlay_window_active` from `false -> true`.
