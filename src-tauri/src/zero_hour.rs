@@ -1,6 +1,7 @@
 use crate::color::RgbColor;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub const MIN_COUNTDOWN_SECONDS: u32 = 3;
@@ -362,11 +363,23 @@ pub fn is_within_overlay_window(cfg: &ZeroHourConfig, now_ms: i64) -> bool {
     now_ms >= start_ms && now_ms < end_ms
 }
 
+/// Snapshot of the main window's state captured right before entering Zero Hour fullscreen
+/// so it can be cleanly restored when the show ends or the user dismisses the overlay.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SavedMainWindowState {
+    pub was_fullscreen: bool,
+    pub was_maximized: bool,
+    pub was_minimized: bool,
+}
+
 /// Manages active Zero Hour override state (scheduled event OR temporary 10s test run).
 pub struct ZeroHourDirector {
     clock: RwLock<WallClockAnchor>,
     test_override: RwLock<Option<ZeroHourConfig>>,
     overlay_dismissed_for_target: RwLock<Option<i64>>,
+    /// Guards main-window fullscreen transitions so entering/exiting executes exactly once.
+    overlay_window_active: AtomicBool,
+    saved_window_state: Mutex<Option<SavedMainWindowState>>,
     last_status: RwLock<ZeroHourStatus>,
 }
 
@@ -376,8 +389,34 @@ impl ZeroHourDirector {
             clock: RwLock::new(WallClockAnchor::new()),
             test_override: RwLock::new(None),
             overlay_dismissed_for_target: RwLock::new(None),
+            overlay_window_active: AtomicBool::new(false),
+            saved_window_state: Mutex::new(None),
             last_status: RwLock::new(ZeroHourStatus::default()),
         }
+    }
+
+    /// Atomically transitions `overlay_window_active` from `false -> true`.
+    /// Returns `true` ONLY on the single transition that should enter fullscreen.
+    pub fn try_enter_overlay(&self) -> bool {
+        self.overlay_window_active
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Atomically transitions `overlay_window_active` from `true -> false`.
+    /// Returns `true` ONLY on the single transition that should restore the main window.
+    pub fn try_exit_overlay(&self) -> bool {
+        self.overlay_window_active
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    pub fn save_window_state(&self, state: SavedMainWindowState) {
+        *self.saved_window_state.lock() = Some(state);
+    }
+
+    pub fn take_saved_window_state(&self) -> Option<SavedMainWindowState> {
+        self.saved_window_state.lock().take()
     }
 
     pub fn now_ms(&self) -> i64 {

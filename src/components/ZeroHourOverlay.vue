@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useI18n } from "../i18n/useI18n";
@@ -7,26 +7,37 @@ import type { AppConfig, AppSnapshot, ZeroHourPreset, ZeroHourStatus } from "../
 
 const { t, initLocale } = useI18n();
 
+const props = defineProps<{
+  initialStatus?: ZeroHourStatus;
+}>();
+
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 
-const status = ref<ZeroHourStatus>({
-  state: "countdown",
-  enabled: true,
-  is_test: false,
-  overlay_active: true,
-  target_timestamp_ms: Date.now() + 10_000,
-  now_ms: Date.now(),
-  seconds_remaining: 10,
-  countdown_seconds: 10,
-  show_duration_seconds: 60,
-  show_elapsed_secs: 0,
-  countdown_color: [255, 196, 92],
-  countdown_peak_color: [255, 255, 255],
-  preset: "new_year_fireworks",
-});
+const status = ref<ZeroHourStatus>(
+  props.initialStatus
+    ? { ...props.initialStatus }
+    : {
+        state: "countdown",
+        enabled: true,
+        is_test: false,
+        overlay_active: true,
+        target_timestamp_ms: Date.now() + 10_000,
+        now_ms: Date.now(),
+        seconds_remaining: 10,
+        countdown_seconds: 10,
+        show_duration_seconds: 60,
+        show_elapsed_secs: 0,
+        countdown_color: [255, 196, 92],
+        countdown_peak_color: [255, 255, 255],
+        preset: "new_year_fireworks",
+      }
+);
 
 // Monotonic wall-clock offset synced from backend `now_ms`
-let hostOffsetMs = 0;
+let hostOffsetMs =
+  props.initialStatus && props.initialStatus.now_ms > 0
+    ? props.initialStatus.now_ms - performance.now()
+    : 0;
 
 function syncHostClock(st: ZeroHourStatus) {
   status.value = st;
@@ -34,6 +45,15 @@ function syncHostClock(st: ZeroHourStatus) {
     hostOffsetMs = st.now_ms - performance.now();
   }
 }
+
+watch(
+  () => props.initialStatus,
+  (next) => {
+    if (next) {
+      syncHostClock(next);
+    }
+  }
+);
 
 function estimatedHostNowMs(): number {
   if (hostOffsetMs !== 0) {
@@ -449,12 +469,14 @@ onMounted(async () => {
   window.addEventListener("resize", resizeCanvas);
   window.addEventListener("keydown", handleKeyDown);
 
-  try {
-    const snap = await invoke<AppSnapshot>("get_snapshot");
-    await initLocale(snap.config.language);
-    syncHostClock(snap.zero_hour_status);
-  } catch (err) {
-    console.warn("Overlay snapshot init failed:", err);
+  if (!props.initialStatus) {
+    try {
+      const snap = await invoke<AppSnapshot>("get_snapshot");
+      await initLocale(snap.config.language);
+      syncHostClock(snap.zero_hour_status);
+    } catch (err) {
+      console.warn("Overlay snapshot init failed:", err);
+    }
   }
 
   unlisteners.push(
@@ -480,7 +502,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="fixed inset-0 bg-[#08090c] text-[#f4f3ef] select-none overflow-hidden flex flex-col items-center justify-center">
+  <Teleport to="body">
+    <div class="fixed inset-0 z-[100] bg-[#08090c] text-[#f4f3ef] select-none overflow-hidden flex flex-col items-center justify-center">
     <!-- Lightweight Editorial Canvas (active during Show at 00:00, DPR <= 1.5, zero shadowBlur) -->
     <canvas
       ref="canvasRef"
@@ -539,5 +562,6 @@ onBeforeUnmount(() => {
         {{ t("zeroHour.overlayEscHint") }}
       </kbd>
     </button>
-  </div>
+    </div>
+  </Teleport>
 </template>

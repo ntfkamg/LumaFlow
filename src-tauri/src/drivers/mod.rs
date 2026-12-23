@@ -71,7 +71,6 @@ pub fn spawn_lighting_supervisor(state: Arc<AppState>, app_handle: AppHandle) {
         let mut workers: HashMap<String, ActiveWorker> = HashMap::new();
         let mut last_revision = 0u64;
         let mut last_zh_status: Option<ZeroHourStatus> = None;
-        let mut overlays_open = false;
         let mut status_tick = tokio::time::interval(Duration::from_millis(250));
         status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
@@ -83,12 +82,10 @@ pub fn spawn_lighting_supervisor(state: Arc<AppState>, app_handle: AppHandle) {
             let (zh_status, finished_evt) = state.zero_hour.tick_supervisor(&persisted_zh);
             let want_overlay = zh_status.overlay_active;
 
-            if finished_evt.is_some() || (!want_overlay && overlays_open) {
-                crate::close_zero_hour_overlays(&app_handle);
-                overlays_open = false;
-            } else if want_overlay && !overlays_open {
-                crate::open_zero_hour_overlays(&app_handle);
-                overlays_open = true;
+            if finished_evt.is_some() || !want_overlay {
+                crate::exit_zero_hour_fullscreen(&app_handle, &state);
+            } else {
+                crate::enter_zero_hour_fullscreen(&app_handle, &state);
             }
 
             if let Some((is_test, after_action, hold_color)) = finished_evt {

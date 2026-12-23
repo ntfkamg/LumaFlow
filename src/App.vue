@@ -13,6 +13,7 @@ import UpdateModal from "./components/UpdateModal.vue";
 import TrackProfilesModal from "./components/TrackProfilesModal.vue";
 import RemoteControlModal from "./components/RemoteControlModal.vue";
 import ZeroHourModal from "./components/ZeroHourModal.vue";
+import ZeroHourOverlay from "./components/ZeroHourOverlay.vue";
 import { useLumaFlowState } from "./composables/useLumaFlowState";
 import { useAudioTelemetry } from "./composables/useAudioTelemetry";
 import { useDevices } from "./composables/useDevices";
@@ -357,5 +358,11 @@ onBeforeUnmount(() => {
     :open="zeroHourModalOpen"
     :status="zeroHourStatus"
     @close="zeroHourModalOpen = false"
+  />
+
+  <!-- Fullscreen Zero Hour Editorial Overlay rendered safely inside main window (zero WebView2 deadlock) -->
+  <ZeroHourOverlay
+    v-if="zeroHourStatus.overlay_active"
+    :initial-status="zeroHourStatus"
   />
 </template>
